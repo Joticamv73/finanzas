@@ -1,139 +1,122 @@
 /**
- * FINANZAS PERSONALES — Backend en Google Apps Script
- * ----------------------------------------------------
- * 1. Pega este archivo en Extensiones > Apps Script de una Google Sheet nueva.
- * 2. Ejecuta la función `instalar` una vez (y acepta los permisos).
- * 3. Implementa como "Aplicación web" (Ejecutar como: Yo · Acceso: Cualquier persona).
- * 4. Copia la URL /exec y el TOKEN (hoja Config) en la app del celular.
+ * FINANZAS PERSONALES v2 — Backend en Google Apps Script
+ * --------------------------------------------------------
+ * Perfiles con PIN, permisos de lectura entre perfiles, presupuesto mensual,
+ * listas de compras compartidas y avisos en Google Calendar (solo J).
  *
- * Todo lo editable (categorías, medios de pago, tarjetas, fijos, ingresos, metas,
- * compras a cuotas) vive en las pestañas de la hoja. La app lee los cambios solos.
+ * Para actualizar: pega este archivo, ejecuta `instalar` (no borra datos) y publica
+ * una nueva versión en Implementar > Gestionar implementaciones.
  */
 
 const MARCA = '[finanzas-app]';
+const ADMIN_POR_DEFECTO = 'J';
 
 const HOJAS = {
-  Movimientos: ['ID', 'Fecha', 'Tipo', 'Monto', 'Moneda', 'Tasa USD', 'Monto COP', 'Categoría', 'Subcategoría', 'Medio', 'Cuotas', 'Descripción', 'Etiquetas', 'Referencia', 'Creado'],
-  Categorias: ['Categoría', 'Subcategorías (separadas por coma)', 'Color', 'Presupuesto manual (COP)', 'Activa'],
-  Medios: ['Nombre', 'Tipo (Cuenta / Crédito / Efectivo)', 'Día de corte', 'Día de pago', 'Pago en el mes siguiente al corte (SI/NO)', 'Tasa mensual %', 'Activo'],
-  Ingresos: ['Nombre', 'Monto neto por pago (COP)', 'Días de pago (ej: 15 y 30)', 'Medio', 'Activo'],
-  Fijos: ['Nombre', 'Tipo de valor (Fijo / Variable)', 'Monto (COP)', 'Día de pago', 'Categoría', 'Medio', 'Avisar (SI/NO)', 'Activo'],
-  Cuotas: ['ID', 'Fecha compra', 'Descripción', 'Tarjeta', 'Valor total (COP)', 'Número de cuotas', 'Valor cuota', 'Mes 1ª cuota (AAAA-MM)', 'Categoría', 'Movimiento'],
-  Metas: ['Nombre', 'Tipo (Crédito / Ahorro / Tarjetas)', 'Valor inicial u objetivo (COP)', 'Saldo actual (COP)', 'Aporte mensual (COP)', 'Fecha objetivo', 'Activa'],
+  Movimientos: ['ID', 'Fecha', 'Tipo', 'Monto', 'Moneda', 'Tasa USD', 'Monto COP', 'Categoría', 'Subcategoría', 'Medio', 'Cuotas', 'Descripción', 'Etiquetas', 'Referencia', 'Creado', 'Perfil'],
+  Categorias: ['Categoría', 'Subcategorías (no se usa)', 'Color', 'Presupuesto manual (no se usa)', 'Activa', 'Perfil'],
+  Medios: ['Nombre', 'Tipo (Cuenta / Crédito / Efectivo)', 'Día de corte', 'Día de pago', 'Pago en el mes siguiente al corte (SI/NO)', 'Tasa mensual %', 'Activo', 'Perfil'],
+  Ingresos: ['Nombre', 'Monto neto por pago (COP)', 'Días de pago (ej: 15 y 30)', 'Medio', 'Activo', 'Perfil'],
+  Fijos: ['Nombre', 'Tipo de valor (Fijo / Variable)', 'Monto (COP)', 'Día de pago', 'Categoría', 'Medio', 'Avisar (SI/NO)', 'Activo', 'Perfil'],
+  Cuotas: ['ID', 'Fecha compra', 'Descripción', 'Tarjeta', 'Valor total (COP)', 'Número de cuotas', 'Valor cuota', 'Mes 1ª cuota (AAAA-MM)', 'Categoría', 'Movimiento', 'Perfil'],
+  Metas: ['Nombre', 'Tipo (Crédito / Ahorro / Tarjetas)', 'Valor inicial u objetivo (COP)', 'Saldo actual (COP)', 'Aporte mensual (COP)', 'Fecha objetivo', 'Activa', 'Perfil'],
+  Presupuestos: ['Perfil', 'Mes (AAAA-MM)', 'Categoría', 'Monto (COP)'],
+  Perfiles: ['Perfil', 'PIN', 'Puede ver (separados por coma)', 'Admin (SI/NO)'],
+  Listas: ['Lista', 'Miembros (separados por coma)', 'Productos frecuentes (separados por coma)'],
+  Carrito: ['ID', 'Lista', 'Producto', 'Cantidad', 'Agregó', 'Fecha', 'Estado', 'Compró', 'Fecha compra', 'Precio', 'Movimiento'],
   Config: ['Clave', 'Valor', 'Descripción']
 };
 
 const PALETA = ['#355C7D', '#F67280', '#6C5B7B', '#C06C84', '#F8B195'];
+const CATEGORIAS_BASE = ['Vivienda', 'Servicios', 'Mercado', 'Restaurantes y domicilios', 'Transporte', 'Salud', 'Educación',
+  'Entretenimiento', 'Ropa', 'Suscripciones', 'Mascotas', 'Regalos', 'Deudas', 'Otros'];
+const PRODUCTOS_BASE = 'Agua saborizada, Leche, Huevos, Tomates, Pan, Arroz';
 
 /* =========================================================================
- * INSTALACIÓN
+ * INSTALACIÓN Y MIGRACIÓN (se puede ejecutar varias veces)
  * ========================================================================= */
 
 function instalar() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  PropertiesService.getScriptProperties().setProperty('SHEET_ID', ss.getId());
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('SHEET_ID', ss.getId());
+  if (!props.getProperty('SECRET')) props.setProperty('SECRET', Utilities.getUuid() + Utilities.getUuid());
 
   Object.keys(HOJAS).forEach(function (nombre) {
     let sh = ss.getSheetByName(nombre);
     if (!sh) sh = ss.insertSheet(nombre);
-    if (sh.getLastRow() === 0) {
-      sh.getRange(1, 1, 1, HOJAS[nombre].length).setValues([HOJAS[nombre]])
-        .setFontWeight('bold').setBackground('#355C7D').setFontColor('#FFFFFF');
-      sh.setFrozenRows(1);
-    }
+    const enc = HOJAS[nombre];
+    // Escribe (o completa) los encabezados; agrega la columna Perfil a hojas viejas
+    sh.getRange(1, 1, 1, enc.length).setValues([enc]).setFontWeight('bold').setBackground('#355C7D').setFontColor('#FFFFFF');
+    sh.setFrozenRows(1);
   });
   const hoja1 = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1');
   if (hoja1 && hoja1.getLastRow() === 0) ss.deleteSheet(hoja1);
 
-  // Columnas que deben ser texto (evita que Sheets convierta "15,30" en 15,3)
   ss.getSheetByName('Ingresos').getRange('C:C').setNumberFormat('@');
   ss.getSheetByName('Cuotas').getRange('H:H').setNumberFormat('@');
+  ss.getSheetByName('Presupuestos').getRange('B:B').setNumberFormat('@');
+  ss.getSheetByName('Perfiles').getRange('B:B').setNumberFormat('@');
+  ss.getSheetByName('Movimientos').getRange('B:B').setNumberFormat('yyyy-mm-dd');
+  ss.getSheetByName('Movimientos').getRange('G:G').setNumberFormat('$#,##0');
   repararIngresos_(ss);
 
-  sembrar_(ss, 'Categorias', [
-    ['Vivienda', 'Crédito, Administración, Mantenimiento', '', '', 'SI'],
-    ['Servicios', 'Energía, Agua, Gas, Internet, Celular', '', '', 'SI'],
-    ['Mercado', 'Supermercado, Tienda, Plaza', '', '', 'SI'],
-    ['Restaurantes y domicilios', 'Domicilios, Restaurante, Café', '', '', 'SI'],
-    ['Transporte', 'Gasolina, Uber, Parqueadero, Peajes', '', '', 'SI'],
-    ['Salud', 'Medicamentos, Citas, Exámenes', '', '', 'SI'],
-    ['Educación', 'Cursos, Libros', '', '', 'SI'],
-    ['Entretenimiento', 'Planes, Viajes, Eventos', '', '', 'SI'],
-    ['Ropa', '', '', '', 'SI'],
-    ['Suscripciones', 'Música, Streaming, Software', '', '', 'SI'],
-    ['Mascotas', '', '', '', 'SI'],
-    ['Regalos', '', '', '', 'SI'],
-    ['Deudas', 'Intereses, Cuota de manejo', '', '', 'SI'],
-    ['Otros', '', '', '', 'SI']
-  ].map(function (r, i) { r[2] = PALETA[i % PALETA.length]; return r; }));
-
-  sembrar_(ss, 'Medios', [
-    ['Bold', 'Cuenta', '', '', '', '', 'SI'],
-    ['Nu', 'Cuenta', '', '', '', '', 'SI'],
-    ['Rappi', 'Cuenta', '', '', '', '', 'SI'],
-    ['TC Cencosud', 'Crédito', 23, 10, 'SI', '', 'SI'],
-    ['TC Rappi', 'Crédito', 19, 31, 'NO', '', 'SI'],
-    ['Efectivo', 'Efectivo', '', '', '', '', 'SI']
+  // Perfiles
+  sembrar_(ss, 'Perfiles', [
+    ['J', pinNuevo_(), 'Oscar, Ceci, Mi', 'SI'],
+    ['Oscar', pinNuevo_(), 'J, Ceci', 'NO'],
+    ['Ceci', pinNuevo_(), 'J, Oscar', 'NO'],
+    ['Mi', pinNuevo_(), 'J', 'NO']
   ]);
+  const perfiles = filas_(ss, 'Perfiles').map(function (r) { return String(r[0]).trim(); });
+  const admin = adminNombre_(ss);
 
-  sembrar_(ss, 'Ingresos', [
-    ['Salario 1 (quincenal)', 0, '15 y 30', 'Bold', 'SI'],
-    ['Salario 2 (mensual)', 0, '27', 'Bold', 'SI']
-  ]);
+  // Datos iniciales por perfil (solo si ese perfil aún no tiene)
+  perfiles.forEach(function (p) {
+    sembrarPerfil_(ss, 'Categorias', p, CATEGORIAS_BASE.map(function (c, i) { return [c, '', PALETA[i % PALETA.length], '', 'SI', p]; }));
+    if (p === admin) {
+      sembrarPerfil_(ss, 'Medios', p, [
+        ['Bold', 'Cuenta', '', '', '', '', 'SI', p], ['Nu', 'Cuenta', '', '', '', '', 'SI', p], ['Rappi', 'Cuenta', '', '', '', '', 'SI', p],
+        ['TC Cencosud', 'Crédito', 23, 10, 'SI', '', 'SI', p], ['TC Rappi', 'Crédito', 19, 31, 'NO', '', 'SI', p], ['Efectivo', 'Efectivo', '', '', '', '', 'SI', p]]);
+      sembrarPerfil_(ss, 'Ingresos', p, [['Salario 1 (quincenal)', 0, '15 y 30', 'Bold', 'SI', p], ['Salario 2 (mensual)', 0, '27', 'Bold', 'SI', p]]);
+      sembrarPerfil_(ss, 'Fijos', p, [
+        ['Crédito vivienda', 'Fijo', 1500000, 1, 'Vivienda', 'Bold', 'SI', 'SI', p], ['Energía', 'Variable', 0, 15, 'Servicios', 'Bold', 'SI', 'SI', p],
+        ['Internet', 'Variable', 0, 10, 'Servicios', 'Bold', 'SI', 'SI', p], ['Celular', 'Fijo', 0, 10, 'Servicios', 'Bold', 'SI', 'SI', p],
+        ['YouTube Music', 'Fijo', 0, 1, 'Suscripciones', 'TC Rappi', 'SI', 'SI', p]]);
+      sembrarPerfil_(ss, 'Metas', p, [['Pagar el apartamento', 'Crédito', 0, 0, 0, '', 'SI', p], ['Organizar las tarjetas', 'Tarjetas', 0, 0, 0, '', 'SI', p]]);
+    } else {
+      sembrarPerfil_(ss, 'Medios', p, [['Efectivo', 'Efectivo', '', '', '', '', 'SI', p]]);
+    }
+  });
 
-  sembrar_(ss, 'Fijos', [
-    ['Crédito vivienda', 'Fijo', 1500000, 1, 'Vivienda', 'Bold', 'SI', 'SI'],
-    ['Energía', 'Variable', 0, 15, 'Servicios', 'Bold', 'SI', 'SI'],
-    ['Internet', 'Variable', 0, 10, 'Servicios', 'Bold', 'SI', 'SI'],
-    ['Celular', 'Fijo', 0, 10, 'Servicios', 'Bold', 'SI', 'SI'],
-    ['YouTube Music', 'Fijo', 0, 1, 'Suscripciones', 'TC Rappi', 'SI', 'SI']
-  ]);
-
-  sembrar_(ss, 'Metas', [
-    ['Pagar el apartamento', 'Crédito', 0, 0, 0, '', 'SI'],
-    ['Organizar las tarjetas', 'Tarjetas', 0, 0, 0, '', 'SI']
+  sembrar_(ss, 'Listas', [
+    ['Casa', 'J, Oscar, Ceci', PRODUCTOS_BASE],
+    ['J y Mi', 'J, Mi', PRODUCTOS_BASE]
   ]);
 
   const cfg = ss.getSheetByName('Config');
-  if (cfg.getLastRow() <= 1) {
-    cfg.getRange(2, 1, 6, 3).setValues([
-      ['TOKEN', Utilities.getUuid().replace(/-/g, '').slice(0, 20), 'Clave que pide la app la primera vez. Si la cambias, vuelve a ingresarla en el celular.'],
-      ['TASA_USD', '', 'Pesos por dólar (se actualiza solo con Google Finance).'],
-      ['DIAS_AVISO', 3, 'Días de anticipación de los avisos de pago.'],
-      ['HORA_AVISO', 9, 'Hora (0-23) de los avisos en Google Calendar.'],
-      ['CALENDARIO', 'Finanzas', 'Nombre del calendario donde se crean los avisos.'],
-      ['MESES_HISTORIA', 3, 'Meses que se usan para calcular promedios y el presupuesto.']
-    ]);
-    cfg.getRange('B3').setFormula('=GOOGLEFINANCE("CURRENCY:USDCOP")');
-  }
+  const claves = filas_(ss, 'Config').map(function (r) { return String(r[0]).trim(); });
+  const faltan = [
+    ['TASA_USD', '', 'Pesos por dólar (se actualiza solo con Google Finance).'],
+    ['DIAS_AVISO', 3, 'Días de anticipación de los avisos de pago (solo J).'],
+    ['HORA_AVISO', 9, 'Hora (0-23) de los avisos en Google Calendar.'],
+    ['CALENDARIO', 'Finanzas', 'Nombre del calendario donde se crean los avisos.'],
+    ['MESES_HISTORIA', 3, 'Meses que se usan para calcular promedios.']
+  ].filter(function (f) { return claves.indexOf(f[0]) < 0; });
+  faltan.forEach(function (f) {
+    cfg.appendRow(f);
+    if (f[0] === 'TASA_USD') cfg.getRange(cfg.getLastRow(), 2).setFormula('=GOOGLEFINANCE("CURRENCY:USDCOP")');
+  });
 
-  // Formatos
-  ss.getSheetByName('Movimientos').getRange('B:B').setNumberFormat('yyyy-mm-dd');
-  ss.getSheetByName('Movimientos').getRange('D:D').setNumberFormat('#,##0.00');
-  ss.getSheetByName('Movimientos').getRange('G:G').setNumberFormat('$#,##0');
-  ss.getSheetByName('Cuotas').getRange('H:H').setNumberFormat('@');
-
-  // Aviso diario en Calendar
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'actualizarCalendario') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('actualizarCalendario').timeBased().everyDays(1).atHour(6).create();
   actualizarCalendario();
 
-  const token = cfg.getRange('B2').getValue();
-  Logger.log('Listo. TOKEN para la app: ' + token);
-  return token;
+  Logger.log('Listo. Los PIN de cada perfil están en la pestaña Perfiles.');
 }
 
-function repararIngresos_(ss) {
-  const sh = ss.getSheetByName('Ingresos');
-  if (sh.getLastRow() < 2) return;
-  sh.getRange(1, 3).setValue(HOJAS.Ingresos[2]);
-  const r = sh.getRange(2, 3, sh.getLastRow() - 1, 1);
-  r.setValues(r.getValues().map(function (f) {
-    return [typeof f[0] === 'number' || /\d/.test(String(f[0])) ? dias_(f[0]).join(' y ') : f[0]];
-  }));
-}
+function pinNuevo_() { return String(Math.floor(100000 + Math.random() * 900000)); }
 
 function sembrar_(ss, nombre, filas) {
   const sh = ss.getSheetByName(nombre);
@@ -141,59 +124,124 @@ function sembrar_(ss, nombre, filas) {
   sh.getRange(2, 1, filas.length, filas[0].length).setValues(filas);
 }
 
+function sembrarPerfil_(ss, nombre, perfil, filas) {
+  const admin = adminNombre_(ss);
+  const col = HOJAS[nombre].length - 1;
+  const ya = filas_(ss, nombre).some(function (r) { return (String(r[col]).trim() || admin) === perfil; });
+  if (ya || !filas.length) return;
+  const sh = ss.getSheetByName(nombre);
+  sh.getRange(sh.getLastRow() + 1, 1, filas.length, filas[0].length).setValues(filas);
+}
+
+function repararIngresos_(ss) {
+  const sh = ss.getSheetByName('Ingresos');
+  if (sh.getLastRow() < 2) return;
+  const r = sh.getRange(2, 3, sh.getLastRow() - 1, 1);
+  r.setValues(r.getValues().map(function (f) {
+    return [typeof f[0] === 'number' || /\d/.test(String(f[0])) ? dias_(f[0]).join(' y ') : f[0]];
+  }));
+}
+
 /* =========================================================================
  * API WEB
  * ========================================================================= */
 
-function doGet(e) {
-  if (e && e.parameter && e.parameter.action) {
-    return manejar_(e.parameter.token, e.parameter.action, e.parameter);
-  }
-  return ContentService.createTextOutput('API de Finanzas personales funcionando.');
-}
+function doGet() { return ContentService.createTextOutput('API de Finanzas personales funcionando.'); }
 
 function doPost(e) {
   let body = {};
   try { body = JSON.parse(e.postData.contents || '{}'); } catch (err) { return json_({ ok: false, error: 'JSON inválido' }); }
-  return manejar_(body.token, body.action, body.data || {});
-}
-
-function manejar_(token, action, data) {
   try {
     const ss = libro_();
-    const fila = filas_(ss, 'Config').filter(function (r) { return String(r[0]).trim() === 'TOKEN'; })[0];
-    const real = fila ? String(fila[1]).trim() : '';
-    if (!token || !real || String(token).trim() !== real) return json_({ ok: false, error: 'Token inválido' });
-    const hoy = hoyStr_();
-    let res;
-    switch (action) {
-      case 'ping': res = { hoy: hoy }; break;
-      case 'bootstrap': res = bootstrap_(cargar_(ss), hoy, ss); break;
-      case 'sync': res = sincronizar_(ss, data.movs || [], hoy); break;
-      case 'resumen': res = calcResumen(cargar_(ss), data.mes || hoy.slice(0, 7), hoy); break;
-      case 'eliminar': res = eliminar_(ss, data.id); break;
-      default: return json_({ ok: false, error: 'Acción desconocida' });
-    }
-    return json_({ ok: true, data: res });
+    if (body.action === 'login') return json_({ ok: true, data: login_(ss, body.data || {}) });
+    const yo = sesion_(ss, body.token);
+    if (!yo) return json_({ ok: false, error: 'SESION', mensaje: 'Sesión no válida' });
+    return json_({ ok: true, data: accion_(ss, yo, body.action, body.data || {}) });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
   }
 }
 
-function json_(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
-}
+function json_(obj) { return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON); }
 
 function libro_() {
   const id = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
   return id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
 }
-
 function tz_() { return Session.getScriptTimeZone() || 'America/Bogota'; }
 function hoyStr_() { return Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd'); }
 
+/* ---------- Sesión ---------- */
+
+function perfiles_(ss) {
+  return filas_(ss, 'Perfiles').map(function (r) {
+    return { perfil: String(r[0]).trim(), pin: String(r[1]).trim(), ve: lista_(r[2]), admin: esSi_(r[3]) };
+  });
+}
+function adminNombre_(ss) {
+  const a = filas_(ss, 'Perfiles').filter(function (r) { return esSi_(r[3]); })[0];
+  return a ? String(a[0]).trim() : ADMIN_POR_DEFECTO;
+}
+function firma_(perfil, pin) {
+  const secreto = PropertiesService.getScriptProperties().getProperty('SECRET') || 'x';
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(perfil + '|' + pin, secreto)).replace(/=+$/, '');
+}
+
+function login_(ss, data) {
+  const cache = CacheService.getScriptCache();
+  const fallos = Number(cache.get('fallos') || 0);
+  if (fallos >= 15) throw new Error('BLOQUEO');
+  const pin = String(data.pin || '').trim();
+  const p = perfiles_(ss).filter(function (x) { return x.pin && x.pin === pin; })[0];
+  if (!p) { cache.put('fallos', String(fallos + 1), 900); throw new Error('PIN'); }
+  return { token: p.perfil + '.' + firma_(p.perfil, p.pin), perfil: p.perfil, admin: p.admin };
+}
+
+function sesion_(ss, token) {
+  if (!token) return null;
+  const nombre = String(token).split('.')[0];
+  const todos = perfiles_(ss);
+  const p = todos.filter(function (x) { return x.perfil === nombre; })[0];
+  if (!p || !p.pin) return null;
+  if (token !== p.perfil + '.' + firma_(p.perfil, p.pin)) return null;
+  const nombres = todos.map(function (x) { return x.perfil; });
+  p.visibles = p.admin ? nombres.filter(function (n) { return n !== p.perfil; })
+    : p.ve.filter(function (n) { return nombres.indexOf(n) >= 0 && n !== p.perfil; });
+  return p;
+}
+
+function puedeVer_(yo, perfil) { return perfil === yo.perfil || yo.visibles.indexOf(perfil) >= 0; }
+
+/* ---------- Enrutador ---------- */
+
+function accion_(ss, yo, action, data) {
+  const hoy = hoyStr_();
+  switch (action) {
+    case 'bootstrap': return bootstrap_(ss, yo, hoy);
+    case 'sync': return sincronizar_(ss, yo, data.movs || [], hoy);
+    case 'eliminar': return eliminar_(ss, yo, data.id);
+    case 'resumen': {
+      const perfil = data.perfil || yo.perfil;
+      if (!puedeVer_(yo, perfil)) throw new Error('Sin permiso');
+      const R = calcResumen(cargar_(ss, perfil), data.mes || hoy.slice(0, 7), hoy);
+      R.perfil = perfil; R.soloLectura = perfil !== yo.perfil;
+      return R;
+    }
+    case 'presupuesto_get': return presupuestoGet_(ss, yo, data.mes || hoy.slice(0, 7));
+    case 'presupuesto_set': return presupuestoSet_(ss, yo, data.mes, data.items || []);
+    case 'config_set': return configSet_(ss, yo, data.tipo, data.items || []);
+    case 'compras_get': return comprasGet_(ss, yo);
+    case 'compras_add': return comprasAdd_(ss, yo, data);
+    case 'compras_qty': return comprasQty_(ss, yo, data);
+    case 'compras_productos': return comprasProductos_(ss, yo, data);
+    case 'compras_comprar': return comprasComprar_(ss, yo, data, hoy);
+    case 'admin_set': return adminSet_(ss, yo, data);
+    default: throw new Error('Acción desconocida');
+  }
+}
+
 /* =========================================================================
- * LECTURA DE LA HOJA → objeto plano
+ * LECTURA
  * ========================================================================= */
 
 function filas_(ss, nombre, colClave) {
@@ -204,16 +252,12 @@ function filas_(ss, nombre, colClave) {
     .filter(function (r) { return String(r[k]).trim() !== ''; });
 }
 
-function fechaStr_(v) {
-  if (v instanceof Date) return Utilities.formatDate(v, tz_(), 'yyyy-MM-dd');
-  return String(v || '').slice(0, 10);
-}
-function mesStr_(v) {
-  if (v instanceof Date) return Utilities.formatDate(v, tz_(), 'yyyy-MM');
-  return String(v || '').slice(0, 7);
-}
+function fechaStr_(v) { return v instanceof Date ? Utilities.formatDate(v, tz_(), 'yyyy-MM-dd') : String(v || '').slice(0, 10); }
+function mesStr_(v) { return v instanceof Date ? Utilities.formatDate(v, tz_(), 'yyyy-MM') : String(v || '').slice(0, 7); }
 function si_(v) { return String(v).trim().toUpperCase() !== 'NO'; }
 function esSi_(v) { return String(v).trim().toUpperCase().replace('Í', 'I') === 'SI'; }
+function lista_(v) { return String(v || '').split(/[,;\/]/).map(function (s) { return s.trim(); }).filter(String); }
+
 /** Convierte a número entendiendo formato colombiano: 1.500.000 · 2,5 · $ 16.900 */
 function num_(v) {
   if (typeof v === 'number') return isFinite(v) ? v : 0;
@@ -230,8 +274,7 @@ function num_(v) {
   const n = Number(t);
   return isFinite(n) ? n : 0;
 }
-function lista_(v) { return String(v || '').split(/[,;\/]/).map(function (s) { return s.trim(); }).filter(String); }
-/** Días de pago: acepta "15,30", "15 y 30", "15-30" y también el 15,3 que Sheets convierte en número. */
+/** Días de pago: acepta "15,30", "15 y 30", "15-30" y el 15,3 que Sheets convierte en número. */
 function dias_(v) {
   if (typeof v === 'number' && v % 1 !== 0) {
     const p = String(v).split('.');
@@ -239,139 +282,150 @@ function dias_(v) {
     if (b > 31) b = Number(p[1]);
     return [Number(p[0]), b];
   }
-  return String(v == null ? '' : v).split(/[^0-9]+/).filter(String).map(Number)
-    .filter(function (d) { return d >= 1 && d <= 31; });
+  return String(v == null ? '' : v).split(/[^0-9]+/).filter(String).map(Number).filter(function (d) { return d >= 1 && d <= 31; });
 }
 
-function cargar_(ss) {
+/** Carga los datos de UN perfil como objeto plano. Filas sin perfil pertenecen al administrador. */
+function cargar_(ss, perfil) {
+  const admin = adminNombre_(ss);
+  const de = function (nombre) {
+    const col = HOJAS[nombre].length - 1;
+    const clave = nombre === 'Cuotas' ? 3 : 0;
+    return filas_(ss, nombre, clave).filter(function (r) { return (String(r[col]).trim() || admin) === perfil; });
+  };
   const cfg = {};
   filas_(ss, 'Config').forEach(function (r) { cfg[String(r[0]).trim()] = r[1]; });
   return {
+    perfil: perfil,
     cfg: {
-      tasaUSD: num_(cfg.TASA_USD) || 4000,
-      diasAviso: num_(cfg.DIAS_AVISO) || 3,
-      horaAviso: num_(cfg.HORA_AVISO) || 9,
-      calendario: String(cfg.CALENDARIO || 'Finanzas'),
-      mesesHistoria: num_(cfg.MESES_HISTORIA) || 3
+      tasaUSD: num_(cfg.TASA_USD) || 4000, diasAviso: num_(cfg.DIAS_AVISO) || 3, horaAviso: num_(cfg.HORA_AVISO) || 9,
+      calendario: String(cfg.CALENDARIO || 'Finanzas'), mesesHistoria: num_(cfg.MESES_HISTORIA) || 3
     },
-    movs: filas_(ss, 'Movimientos').map(function (r) {
+    movs: de('Movimientos').map(function (r) {
       return { id: String(r[0]), fecha: fechaStr_(r[1]), tipo: String(r[2]), monto: num_(r[3]), moneda: String(r[4] || 'COP'),
-        tasa: num_(r[5]), cop: num_(r[6]), cat: String(r[7]), sub: String(r[8]), medio: String(r[9]), cuotas: num_(r[10]) || 1,
-        desc: String(r[11]), tags: String(r[12]), ref: String(r[13]) };
+        tasa: num_(r[5]), cop: num_(r[6]), cat: String(r[7]), medio: String(r[9]), cuotas: num_(r[10]) || 1,
+        desc: String(r[11]), ref: String(r[13]) };
     }),
-    cats: filas_(ss, 'Categorias').map(function (r, i) {
-      return { nombre: String(r[0]).trim(), subs: lista_(r[1]), color: String(r[2] || PALETA[i % PALETA.length]),
-        manual: r[3] === '' ? null : num_(r[3]), activa: si_(r[4]) };
+    cats: de('Categorias').map(function (r, i) {
+      return { nombre: String(r[0]).trim(), color: String(r[2] || PALETA[i % PALETA.length]), activa: si_(r[4]) };
     }),
-    medios: filas_(ss, 'Medios').map(function (r) {
+    medios: de('Medios').map(function (r) {
       const tipo = String(r[1]).toLowerCase();
       return { nombre: String(r[0]).trim(), tipo: tipo.indexOf('cr') === 0 ? 'Crédito' : (tipo.indexOf('efec') === 0 ? 'Efectivo' : 'Cuenta'),
         corte: num_(r[2]), pago: num_(r[3]), mesSiguiente: esSi_(r[4]), tasa: num_(r[5]), activo: si_(r[6]) };
     }),
-    ingresos: filas_(ss, 'Ingresos').map(function (r) {
+    ingresos: de('Ingresos').map(function (r) {
       return { nombre: String(r[0]), monto: num_(r[1]), dias: dias_(r[2]), medio: String(r[3]), activo: si_(r[4]) };
     }),
-    fijos: filas_(ss, 'Fijos').map(function (r) {
+    fijos: de('Fijos').map(function (r) {
       return { nombre: String(r[0]).trim(), variable: String(r[1]).toLowerCase().indexOf('var') === 0, monto: num_(r[2]),
         dia: num_(r[3]) || 1, cat: String(r[4]), medio: String(r[5]), avisar: si_(r[6]), activo: si_(r[7]) };
     }),
-    cuotas: filas_(ss, 'Cuotas', 3).map(function (r) {
+    cuotas: de('Cuotas').map(function (r) {
       const n = num_(r[5]) || 1, total = num_(r[4]);
       return { id: String(r[0]), fecha: fechaStr_(r[1]), desc: String(r[2]), tarjeta: String(r[3]).trim(), total: total, n: n,
         cuota: num_(r[6]) || Math.round(total / n), mes1: mesStr_(r[7]), cat: String(r[8] || 'Otros'), mov: String(r[9]) };
     }),
-    metas: filas_(ss, 'Metas').map(function (r) {
+    metas: de('Metas').map(function (r) {
       const t = String(r[1]).toLowerCase();
       return { nombre: String(r[0]).trim(), tipo: t.indexOf('cr') === 0 ? 'Crédito' : (t.indexOf('tar') === 0 ? 'Tarjetas' : 'Ahorro'),
-        inicial: num_(r[2]), saldo: num_(r[3]), aporte: num_(r[4]), fechaObj: fechaStr_(r[5]), activa: si_(r[6]) };
-    })
+        inicial: num_(r[2]), saldo: num_(r[3]), aporte: num_(r[4]), activa: si_(r[6]) };
+    }),
+    presupuestos: filas_(ss, 'Presupuestos').filter(function (r) { return String(r[0]).trim() === perfil; })
+      .map(function (r) { return { mes: mesStr_(r[1]), cat: String(r[2]).trim(), monto: num_(r[3]) }; })
   };
 }
 
 /* =========================================================================
- * ESCRITURA
+ * ESCRITURA: movimientos
  * ========================================================================= */
 
-function sincronizar_(ss, movs, hoy) {
+function conBloqueo_(fn) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
-  try {
-    const D = cargar_(ss);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+function sincronizar_(ss, yo, movs, hoy) {
+  return conBloqueo_(function () {
+    const D = cargar_(ss, yo.perfil);
     const existentes = {};
-    D.movs.forEach(function (m) { existentes[m.id] = true; });
-    const shM = ss.getSheetByName('Movimientos');
-    const shC = ss.getSheetByName('Cuotas');
-    const shMe = ss.getSheetByName('Metas');
+    filas_(ss, 'Movimientos').forEach(function (r) { existentes[String(r[0])] = true; });
     const medios = indice_(D.medios);
     const aceptados = [], filas = [], filasCuotas = [], categorias = {};
-
     movs.forEach(function (m) {
       if (!m || !m.id) return;
       aceptados.push(m.id);
-      if (existentes[m.id]) return; // ya estaba (reintento offline)
+      if (existentes[m.id]) return;
       existentes[m.id] = true;
-      const moneda = m.moneda === 'USD' ? 'USD' : 'COP';
-      const tasa = moneda === 'USD' ? (num_(m.tasa) || D.cfg.tasaUSD) : '';
-      const monto = num_(m.monto);
-      const cop = Math.round(moneda === 'USD' ? monto * tasa : monto);
-      const cuotas = Math.max(1, Math.round(num_(m.cuotas) || 1));
-      const fecha = String(m.fecha || hoy).slice(0, 10);
-      const fp = fecha.split('-').map(Number);
-      filas.push([m.id, new Date(fp[0], fp[1] - 1, fp[2]), m.tipo, monto, moneda, tasa, cop, m.cat || '', m.sub || '', m.medio || '', cuotas,
-        m.desc || '', m.tags || '', m.ref || '', new Date()]);
-
+      const r = filaMovimiento_(m, yo.perfil, D.cfg.tasaUSD, hoy);
+      filas.push(r);
       const medio = medios[m.medio];
+      const cuotas = r[10];
       if ((m.tipo === 'Gasto' || m.tipo === 'Fijo') && cuotas > 1 && medio && medio.tipo === 'Crédito') {
-        filasCuotas.push([m.id, fecha, m.desc || m.cat, m.medio, cop, cuotas, Math.round(cop / cuotas),
-          corteDe(fecha, medio), m.cat || 'Otros', m.id]);
+        filasCuotas.push([m.id, r[1], m.desc || m.cat, m.medio, r[6], cuotas, Math.round(r[6] / cuotas),
+          corteDe(String(m.fecha || hoy).slice(0, 10), medio), m.cat || 'Otros', m.id, yo.perfil]);
       }
-      if (m.tipo === 'Meta' && m.ref) ajustarMeta_(shMe, m.ref, cop);
+      if (m.tipo === 'Meta' && m.ref) ajustarMeta_(ss, yo.perfil, m.ref, r[6], 1);
       if (m.tipo === 'Gasto' && m.cat) categorias[m.cat] = true;
     });
-
-    if (filas.length) shM.getRange(shM.getLastRow() + 1, 1, filas.length, filas[0].length).setValues(filas);
-    if (filasCuotas.length) shC.getRange(shC.getLastRow() + 1, 1, filasCuotas.length, filasCuotas[0].length).setValues(filasCuotas);
-
-    // Alertas de presupuesto para las categorías tocadas
+    agregar_(ss, 'Movimientos', filas);
+    agregar_(ss, 'Cuotas', filasCuotas);
     const alertas = [];
     if (Object.keys(categorias).length) {
-      const R = calcResumen(cargar_(ss), hoy.slice(0, 7), hoy);
-      R.presupuesto.forEach(function (p) {
-        if (categorias[p.cat] && p.pct !== null && p.pct >= 80) alertas.push({ cat: p.cat, pct: p.pct });
-      });
+      const R = calcResumen(cargar_(ss, yo.perfil), hoy.slice(0, 7), hoy);
+      R.presupuesto.forEach(function (p) { if (categorias[p.cat] && p.pct !== null && p.pct >= 80) alertas.push({ cat: p.cat, pct: p.pct }); });
     }
     return { aceptados: aceptados, alertas: alertas };
-  } finally {
-    lock.releaseLock();
-  }
+  });
 }
 
-function ajustarMeta_(sh, nombre, cop, signo) {
-  signo = signo || 1;
+function filaMovimiento_(m, perfil, tasaDef, hoy) {
+  const moneda = m.moneda === 'USD' ? 'USD' : 'COP';
+  const tasa = moneda === 'USD' ? (num_(m.tasa) || tasaDef) : '';
+  const monto = num_(m.monto);
+  const cop = Math.round(moneda === 'USD' ? monto * tasa : monto);
+  const cuotas = Math.max(1, Math.round(num_(m.cuotas) || 1));
+  const fecha = /^\d{4}-\d{2}-\d{2}$/.test(String(m.fecha)) ? String(m.fecha) : hoy;
+  const fp = fecha.split('-').map(Number);
+  return [m.id, new Date(fp[0], fp[1] - 1, fp[2]), m.tipo, monto, moneda, tasa, cop, m.cat || '', '', m.medio || '', cuotas,
+    String(m.desc || '').slice(0, 200), '', m.ref || '', new Date(), perfil];
+}
+
+function agregar_(ss, nombre, filas) {
+  if (!filas.length) return;
+  const sh = ss.getSheetByName(nombre);
+  sh.getRange(sh.getLastRow() + 1, 1, filas.length, filas[0].length).setValues(filas);
+}
+
+function ajustarMeta_(ss, perfil, nombre, cop, signo) {
+  const sh = ss.getSheetByName('Metas');
   const n = sh.getLastRow() - 1;
   if (n < 1) return;
-  const vals = sh.getRange(2, 1, n, 4).getValues();
+  const admin = adminNombre_(ss);
+  const vals = sh.getRange(2, 1, n, HOJAS.Metas.length).getValues();
   for (let i = 0; i < vals.length; i++) {
-    if (String(vals[i][0]).trim() === nombre) {
-      const tipo = String(vals[i][1]).toLowerCase();
+    if (String(vals[i][0]).trim() === nombre && (String(vals[i][7]).trim() || admin) === perfil) {
+      const credito = String(vals[i][1]).toLowerCase().indexOf('cr') === 0;
       const saldo = num_(vals[i][3]);
-      // Crédito: el abono baja el saldo. Ahorro: el aporte lo sube.
-      const nuevo = tipo.indexOf('cr') === 0 ? saldo - signo * cop : saldo + signo * cop;
-      sh.getRange(i + 2, 4).setValue(Math.max(0, nuevo));
+      sh.getRange(i + 2, 4).setValue(Math.max(0, credito ? saldo - signo * cop : saldo + signo * cop));
       return;
     }
   }
 }
 
-function eliminar_(ss, id) {
+function eliminar_(ss, yo, id) {
   if (!id) throw new Error('Falta el ID');
-  const sh = ss.getSheetByName('Movimientos');
-  const n = sh.getLastRow() - 1;
-  if (n < 1) return { eliminado: false };
-  const vals = sh.getRange(2, 1, n, HOJAS.Movimientos.length).getValues();
-  for (let i = vals.length - 1; i >= 0; i--) {
-    if (String(vals[i][0]) === String(id)) {
-      if (vals[i][2] === 'Meta' && vals[i][13]) ajustarMeta_(ss.getSheetByName('Metas'), String(vals[i][13]), num_(vals[i][6]), -1);
+  return conBloqueo_(function () {
+    const sh = ss.getSheetByName('Movimientos');
+    const n = sh.getLastRow() - 1;
+    if (n < 1) return { eliminado: false };
+    const admin = adminNombre_(ss);
+    const vals = sh.getRange(2, 1, n, HOJAS.Movimientos.length).getValues();
+    for (let i = vals.length - 1; i >= 0; i--) {
+      if (String(vals[i][0]) !== String(id)) continue;
+      if ((String(vals[i][15]).trim() || admin) !== yo.perfil) throw new Error('Sin permiso');
+      if (vals[i][2] === 'Meta' && vals[i][13]) ajustarMeta_(ss, yo.perfil, String(vals[i][13]), num_(vals[i][6]), -1);
       sh.deleteRow(i + 2);
       const shC = ss.getSheetByName('Cuotas');
       if (shC.getLastRow() > 1) {
@@ -380,8 +434,229 @@ function eliminar_(ss, id) {
       }
       return { eliminado: true };
     }
-  }
-  return { eliminado: false };
+    return { eliminado: false };
+  });
+}
+
+/* =========================================================================
+ * CONFIGURACIÓN DESDE LA APP (cada perfil edita lo suyo)
+ * ========================================================================= */
+
+function reescribirPerfil_(ss, nombre, perfil, nuevas) {
+  const sh = ss.getSheetByName(nombre);
+  const ancho = HOJAS[nombre].length, col = ancho - 1;
+  const admin = adminNombre_(ss);
+  const actuales = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, ancho).getValues() : [];
+  const otras = actuales.filter(function (r) { return String(r[0]).trim() !== '' && (String(r[col]).trim() || admin) !== perfil; });
+  const todas = otras.concat(nuevas);
+  if (actuales.length) sh.getRange(2, 1, actuales.length, ancho).clearContent();
+  if (todas.length) sh.getRange(2, 1, todas.length, ancho).setValues(todas);
+}
+
+function configSet_(ss, yo, tipo, items) {
+  const p = yo.perfil;
+  const t = function (v) { return String(v == null ? '' : v).trim().slice(0, 80); };
+  const sn = function (v) { return v ? 'SI' : 'NO'; };
+  const mapas = {
+    categorias: ['Categorias', function (x, i) { return [t(x.nombre), '', /^#[0-9a-f]{6}$/i.test(x.color) ? x.color : PALETA[i % 5], '', sn(x.activa !== false), p]; }],
+    medios: ['Medios', function (x) {
+      const tipoM = ['Cuenta', 'Crédito', 'Efectivo'].indexOf(x.tipo) >= 0 ? x.tipo : 'Cuenta';
+      const cr = tipoM === 'Crédito';
+      return [t(x.nombre), tipoM, cr ? num_(x.corte) : '', cr ? num_(x.pago) : '', cr ? sn(x.mesSiguiente) : '', cr ? num_(x.tasa) : '', sn(x.activo !== false), p];
+    }],
+    fijos: ['Fijos', function (x) { return [t(x.nombre), x.variable ? 'Variable' : 'Fijo', num_(x.monto), Math.min(31, Math.max(1, num_(x.dia) || 1)), t(x.cat), t(x.medio), sn(x.avisar !== false), sn(x.activo !== false), p]; }],
+    ingresos: ['Ingresos', function (x) { return [t(x.nombre), num_(x.monto), dias_(x.dias).join(' y '), t(x.medio), sn(x.activo !== false), p]; }],
+    metas: ['Metas', function (x) { return [t(x.nombre), ['Crédito', 'Ahorro', 'Tarjetas'].indexOf(x.tipo) >= 0 ? x.tipo : 'Ahorro', num_(x.inicial), num_(x.saldo), num_(x.aporte), '', sn(x.activa !== false), p]; }]
+  };
+  const m = mapas[tipo];
+  if (!m) throw new Error('Tipo desconocido');
+  const filas = items.filter(function (x) { return x && t(x.nombre); }).slice(0, 100).map(m[1]);
+  conBloqueo_(function () { reescribirPerfil_(ss, m[0], p, filas); });
+  return { guardado: filas.length };
+}
+
+/* ---------- Presupuesto mensual ---------- */
+
+function presupuestoMes_(D, mes) {
+  const del = D.presupuestos.filter(function (x) { return x.mes === mes; });
+  if (del.length) return { mes: mes, copiado: false, desde: null, items: del };
+  const previos = D.presupuestos.filter(function (x) { return x.mes < mes; }).map(function (x) { return x.mes; }).sort();
+  if (!previos.length) return { mes: mes, copiado: false, desde: null, items: [] };
+  const desde = previos[previos.length - 1];
+  return { mes: mes, copiado: true, desde: desde, items: D.presupuestos.filter(function (x) { return x.mes === desde; }) };
+}
+
+function presupuestoGet_(ss, yo, mes) {
+  const D = cargar_(ss, yo.perfil);
+  const P = presupuestoMes_(D, mes);
+  const mapa = {};
+  P.items.forEach(function (x) { mapa[x.cat] = x.monto; });
+  return { mes: mes, copiado: P.copiado, desde: P.desde, plan: plan_(D, mes),
+    items: D.cats.filter(function (c) { return c.activa; }).map(function (c) { return { cat: c.nombre, color: c.color, monto: mapa[c.nombre] || 0 }; }) };
+}
+
+function presupuestoSet_(ss, yo, mes, items) {
+  if (!/^\d{4}-\d{2}$/.test(String(mes))) throw new Error('Mes inválido');
+  return conBloqueo_(function () {
+    const sh = ss.getSheetByName('Presupuestos');
+    const ancho = HOJAS.Presupuestos.length;
+    const actuales = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, ancho).getValues() : [];
+    const otras = actuales.filter(function (r) { return String(r[0]).trim() !== '' && !(String(r[0]).trim() === yo.perfil && mesStr_(r[1]) === mes); });
+    const nuevas = items.filter(function (x) { return x && x.cat; }).map(function (x) { return [yo.perfil, mes, String(x.cat).slice(0, 80), Math.max(0, num_(x.monto))]; });
+    const todas = otras.concat(nuevas);
+    if (actuales.length) sh.getRange(2, 1, actuales.length, ancho).clearContent();
+    if (todas.length) sh.getRange(2, 1, todas.length, ancho).setValues(todas);
+    return { guardado: nuevas.length };
+  });
+}
+
+/* =========================================================================
+ * LISTAS DE COMPRAS
+ * ========================================================================= */
+
+function listas_(ss) {
+  const sh = ss.getSheetByName('Listas');
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, HOJAS.Listas.length).getValues()
+    .map(function (r, i) { return { fila: i + 2, lista: String(r[0]).trim(), miembros: lista_(r[1]), productos: lista_(r[2]) }; })
+    .filter(function (l) { return l.lista; });
+}
+function misListas_(ss, yo) { return listas_(ss).filter(function (l) { return l.miembros.indexOf(yo.perfil) >= 0; }); }
+function exigirLista_(ss, yo, nombre) {
+  const l = misListas_(ss, yo).filter(function (x) { return x.lista === nombre; })[0];
+  if (!l) throw new Error('Sin permiso para esa lista');
+  return l;
+}
+
+function comprasGet_(ss, yo) {
+  const mias = misListas_(ss, yo);
+  const nombres = mias.map(function (l) { return l.lista; });
+  const items = filas_(ss, 'Carrito').filter(function (r) { return nombres.indexOf(String(r[1])) >= 0 && String(r[6]) !== 'Comprado'; })
+    .map(function (r) {
+      return { id: String(r[0]), lista: String(r[1]), producto: String(r[2]), cantidad: num_(r[3]) || 1, agrego: String(r[4]),
+        fecha: r[5] instanceof Date ? r[5].toISOString() : String(r[5]) };
+    });
+  return { listas: mias.map(function (l) {
+    return { lista: l.lista, miembros: l.miembros, productos: l.productos, items: items.filter(function (i) { return i.lista === l.lista; }) };
+  }) };
+}
+
+function comprasAdd_(ss, yo, data) {
+  const l = exigirLista_(ss, yo, data.lista);
+  const producto = String(data.producto || '').trim().slice(0, 60);
+  if (!producto) throw new Error('Falta el producto');
+  const cant = Math.max(1, Math.round(num_(data.cantidad) || 1));
+  conBloqueo_(function () {
+    const sh = ss.getSheetByName('Carrito');
+    const n = sh.getLastRow() - 1;
+    const vals = n > 0 ? sh.getRange(2, 1, n, HOJAS.Carrito.length).getValues() : [];
+    for (let i = 0; i < vals.length; i++) {
+      if (String(vals[i][1]) === l.lista && String(vals[i][2]).toLowerCase() === producto.toLowerCase() && String(vals[i][6]) !== 'Comprado') {
+        const quienes = lista_(vals[i][4]);
+        if (quienes.indexOf(yo.perfil) < 0) quienes.push(yo.perfil);
+        sh.getRange(i + 2, 4, 1, 3).setValues([[num_(vals[i][3]) + cant, quienes.join(', '), new Date()]]);
+        return;
+      }
+    }
+    agregar_(ss, 'Carrito', [[Utilities.getUuid(), l.lista, producto, cant, yo.perfil, new Date(), 'Pendiente', '', '', '', '']]);
+  });
+  return comprasGet_(ss, yo);
+}
+
+function comprasQty_(ss, yo, data) {
+  conBloqueo_(function () {
+    const sh = ss.getSheetByName('Carrito');
+    const n = sh.getLastRow() - 1;
+    if (n < 1) return;
+    const vals = sh.getRange(2, 1, n, HOJAS.Carrito.length).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      if (String(vals[i][0]) !== String(data.id)) continue;
+      exigirLista_(ss, yo, String(vals[i][1]));
+      const c = Math.round(num_(data.cantidad));
+      if (c <= 0) sh.deleteRow(i + 2); else sh.getRange(i + 2, 4).setValue(c);
+      return;
+    }
+  });
+  return comprasGet_(ss, yo);
+}
+
+function comprasProductos_(ss, yo, data) {
+  const l = exigirLista_(ss, yo, data.lista);
+  const prods = (data.productos || []).map(function (p) { return String(p).replace(/,/g, ' ').trim().slice(0, 40); }).filter(String).slice(0, 60);
+  ss.getSheetByName('Listas').getRange(l.fila, 3).setValue(prods.join(', '));
+  return comprasGet_(ss, yo);
+}
+
+function comprasComprar_(ss, yo, data, hoy) {
+  const l = exigirLista_(ss, yo, data.lista);
+  const ids = (data.ids || []).map(String);
+  if (!ids.length) throw new Error('No hay productos');
+  const precios = data.precios || {};
+  return conBloqueo_(function () {
+    const D = cargar_(ss, yo.perfil);
+    const sh = ss.getSheetByName('Carrito');
+    const n = sh.getLastRow() - 1;
+    const vals = n > 0 ? sh.getRange(2, 1, n, HOJAS.Carrito.length).getValues() : [];
+    const movId = Utilities.getUuid();
+    const nombres = [];
+    let total = 0;
+    vals.forEach(function (r, i) {
+      if (ids.indexOf(String(r[0])) < 0 || String(r[1]) !== l.lista || String(r[6]) === 'Comprado') return;
+      const precio = data.modo === 'items' ? Math.max(0, num_(precios[String(r[0])])) : '';
+      if (precio !== '') total += precio;
+      nombres.push(r[2] + (num_(r[3]) > 1 ? ' ×' + num_(r[3]) : ''));
+      sh.getRange(i + 2, 7, 1, 5).setValues([['Comprado', yo.perfil, new Date(), precio, movId]]);
+    });
+    if (data.modo !== 'items') total = Math.max(0, num_(data.total));
+    if (total > 0) {
+      const tiene = function (c) { return D.cats.some(function (x) { return x.nombre === c; }); };
+      const cat = tiene(data.cat) ? data.cat : (tiene('Mercado') ? 'Mercado' : (D.cats[0] ? D.cats[0].nombre : 'Mercado'));
+      const mov = { id: movId, fecha: hoy, tipo: 'Gasto', monto: total, moneda: 'COP', cat: cat, medio: data.medio || '', cuotas: 1,
+        desc: ('Compra ' + l.lista + ': ' + nombres.join(', ')).slice(0, 200) };
+      agregar_(ss, 'Movimientos', [filaMovimiento_(mov, yo.perfil, D.cfg.tasaUSD, hoy)]);
+    }
+    return { total: total, productos: nombres.length };
+  });
+}
+
+/* =========================================================================
+ * ADMINISTRACIÓN (solo J)
+ * ========================================================================= */
+
+function adminSet_(ss, yo, data) {
+  if (!yo.admin) throw new Error('Solo el administrador');
+  return conBloqueo_(function () {
+    const nombres = perfiles_(ss).map(function (p) { return p.perfil; });
+    if (data.perfiles) {
+      const sh = ss.getSheetByName('Perfiles');
+      const vals = sh.getRange(2, 1, sh.getLastRow() - 1, HOJAS.Perfiles.length).getValues();
+      data.perfiles.forEach(function (p) {
+        for (let i = 0; i < vals.length; i++) {
+          if (String(vals[i][0]).trim() !== p.perfil) continue;
+          if (p.ve) vals[i][2] = p.ve.filter(function (n) { return nombres.indexOf(n) >= 0 && n !== p.perfil; }).join(', ');
+          if (p.pin) {
+            const pin = String(p.pin).trim();
+            if (!/^\d{4,8}$/.test(pin)) throw new Error('El PIN debe tener de 4 a 8 dígitos');
+            if (vals.some(function (v, j) { return j !== i && String(v[1]).trim() === pin; })) throw new Error('Ese PIN ya lo usa otro perfil');
+            vals[i][1] = pin;
+          }
+        }
+      });
+      sh.getRange(2, 1, vals.length, HOJAS.Perfiles.length).setValues(vals);
+    }
+    if (data.listas) {
+      const sh = ss.getSheetByName('Listas');
+      const previas = listas_(ss);
+      const filas = data.listas.filter(function (l) { return l && String(l.lista || '').trim(); }).map(function (l) {
+        const ant = previas.filter(function (x) { return x.lista === l.lista; })[0];
+        const miembros = (l.miembros || []).filter(function (n) { return nombres.indexOf(n) >= 0; });
+        return [String(l.lista).trim().slice(0, 40), miembros.join(', '), (ant ? ant.productos : lista_(PRODUCTOS_BASE)).join(', ')];
+      });
+      if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, HOJAS.Listas.length).clearContent();
+      if (filas.length) sh.getRange(2, 1, filas.length, HOJAS.Listas.length).setValues(filas);
+    }
+    return { ok: true };
+  });
 }
 
 /* =========================================================================
@@ -393,89 +668,66 @@ function pad_(n) { return (n < 10 ? '0' : '') + n; }
 function diasMes(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
 function sumarMeses(ym, k) {
   const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7)) - 1 + k;
-  const yy = y + Math.floor(m / 12), mm = ((m % 12) + 12) % 12 + 1;
-  return yy + '-' + pad_(mm);
+  return (y + Math.floor(m / 12)) + '-' + pad_(((m % 12) + 12) % 12 + 1);
 }
-function diaEn(ym, dia) {
-  const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
-  return ym + '-' + pad_(Math.min(Math.max(1, dia), diasMes(y, m)));
-}
-function difDias(a, b) { // b - a en días, fechas 'yyyy-MM-dd'
+function diaEn(ym, dia) { return ym + '-' + pad_(Math.min(Math.max(1, dia), diasMes(Number(ym.slice(0, 4)), Number(ym.slice(5, 7))))); }
+function difDias(a, b) {
   const pa = a.split('-').map(Number), pb = b.split('-').map(Number);
   return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
 }
-
 /** Mes (AAAA-MM) del corte que incluye una compra hecha en `fecha` con la tarjeta `medio`. */
-function corteDe(fecha, medio) {
-  const ym = fecha.slice(0, 7);
-  return fecha <= diaEn(ym, medio.corte || 31) ? ym : sumarMeses(ym, 1);
-}
+function corteDe(fecha, medio) { const ym = fecha.slice(0, 7); return fecha <= diaEn(ym, medio.corte || 31) ? ym : sumarMeses(ym, 1); }
 /** Fecha límite de pago del extracto cuyo corte cae en `corteYM`. */
-function fechaPago(corteYM, medio) {
-  return diaEn(sumarMeses(corteYM, medio.mesSiguiente ? 1 : 0), medio.pago || 28);
-}
+function fechaPago(corteYM, medio) { return diaEn(sumarMeses(corteYM, medio.mesSiguiente ? 1 : 0), medio.pago || 28); }
+function sumar_(arr, f) { return arr.reduce(function (s, x) { return s + (f ? f(x) : x); }, 0); }
+function fmt_(n) { return String(Math.round(n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
 
 /** Gasto que "consume" cada mes: compras de contado por fecha y compras a cuotas por cuota. */
 function consumos_(D, mes) {
   const lista = [];
   D.movs.forEach(function (m) {
-    if ((m.tipo === 'Gasto' || m.tipo === 'Fijo') && m.cuotas <= 1 && m.fecha.slice(0, 7) === mes) {
-      lista.push({ tipo: m.tipo, cat: m.cat, medio: m.medio, cop: m.cop, ref: m.ref });
-    }
+    if ((m.tipo === 'Gasto' || m.tipo === 'Fijo') && m.cuotas <= 1 && m.fecha.slice(0, 7) === mes) lista.push({ tipo: m.tipo, cat: m.cat, medio: m.medio, cop: m.cop, ref: m.ref });
   });
   D.cuotas.forEach(function (c) {
-    for (let k = 0; k < c.n; k++) {
-      if (sumarMeses(c.mes1, k) === mes) lista.push({ tipo: 'Cuota', cat: c.cat, medio: c.tarjeta, cop: c.cuota, ref: c.desc });
-    }
+    for (let k = 0; k < c.n; k++) if (sumarMeses(c.mes1, k) === mes) lista.push({ tipo: 'Cuota', cat: c.cat, medio: c.tarjeta, cop: c.cuota, ref: c.desc });
   });
   return lista;
 }
 
-function sumar_(arr, f) { return arr.reduce(function (s, x) { return s + (f ? f(x) : x); }, 0); }
-
 /** Estado de cada tarjeta: extractos, saldo por pagar y deuda en cuotas futuras. */
 function tarjetas_(D, hoy) {
-  const hoyYM = hoy.slice(0, 7);
   return D.medios.filter(function (t) { return t.tipo === 'Crédito' && t.activo; }).map(function (t) {
-    const ext = {}; // corteYM -> monto
+    const ext = {};
     D.movs.forEach(function (m) {
-      if ((m.tipo === 'Gasto' || m.tipo === 'Fijo') && m.medio === t.nombre && m.cuotas <= 1) {
-        const k = corteDe(m.fecha, t); ext[k] = (ext[k] || 0) + m.cop;
-      }
+      if ((m.tipo === 'Gasto' || m.tipo === 'Fijo') && m.medio === t.nombre && m.cuotas <= 1) { const k = corteDe(m.fecha, t); ext[k] = (ext[k] || 0) + m.cop; }
     });
     let cuotasFuturas = 0, cuotasPend = 0, cuotasTot = 0;
     D.cuotas.forEach(function (c) {
       if (c.tarjeta !== t.nombre) return;
       for (let k = 0; k < c.n; k++) {
         const ym = sumarMeses(c.mes1, k);
-        ext[ym] = (ext[ym] || 0) + c.cuota;
-        cuotasTot++;
+        ext[ym] = (ext[ym] || 0) + c.cuota; cuotasTot++;
         if (fechaPago(ym, t) >= hoy) cuotasPend++;
       }
     });
     let pagado = sumar_(D.movs.filter(function (m) { return m.tipo === 'PagoTC' && m.ref === t.nombre; }), function (m) { return m.cop; });
-    const corteHoy = corteDe(hoy, t); // ciclo abierto
-    const llaves = Object.keys(ext).sort();
+    const corteHoy = corteDe(hoy, t);
     const extractos = [];
-    llaves.forEach(function (ym) {
+    Object.keys(ext).sort().forEach(function (ym) {
       const monto = ext[ym];
       if (ym > corteHoy) { cuotasFuturas += monto; return; }
-      const aplicado = Math.min(pagado, monto);
-      pagado -= aplicado;
+      const aplicado = Math.min(pagado, monto); pagado -= aplicado;
       const fp = fechaPago(ym, t);
       extractos.push({ corte: diaEn(ym, t.corte), pago: fp, monto: monto, pendiente: monto - aplicado, abierto: ym === corteHoy, vencido: fp < hoy && monto - aplicado > 0 });
     });
     const pendientes = extractos.filter(function (e) { return e.pendiente > 0; });
     const cerrados = pendientes.filter(function (e) { return !e.abierto; });
-    const proximo = cerrados[0] || pendientes[0] || null;
-    const abierto = extractos.filter(function (e) { return e.abierto; })[0] || null;
     return {
       nombre: t.nombre, corte: t.corte, diaPago: t.pago, tasa: t.tasa,
-      proximo: proximo, cicloActual: abierto ? abierto.pendiente : 0,
+      proximo: cerrados[0] || pendientes[0] || null,
       porPagarTotal: sumar_(pendientes, function (e) { return e.pendiente; }) + cuotasFuturas,
       cuotasFuturas: cuotasFuturas, cuotasPendientes: cuotasPend, cuotasTotales: cuotasTot,
-      interesEstimado: Math.round(cuotasFuturas * (t.tasa || 0) / 100),
-      extractos: pendientes, mesHoy: hoyYM
+      interesEstimado: Math.round(cuotasFuturas * (t.tasa || 0) / 100), extractos: pendientes
     };
   });
 }
@@ -489,58 +741,30 @@ function estadoFijos_(D, mes, hoy) {
   }).sort(function (a, b) { return a.fecha < b.fecha ? -1 : 1; });
 }
 
-/** Presupuesto (opción C): ingreso − fijos − cuotas − metas, repartido según el historial. */
-function presupuesto_(D, mes) {
+/** Plan del mes: ingreso esperado − fijos − cuotas − metas. */
+function plan_(D, mes) {
   const N = D.cfg.mesesHistoria;
-  const meses = []; for (let k = 1; k <= N; k++) meses.push(sumarMeses(mes, -k));
-  const histCat = {}, histFijo = {}, histIng = [];
-  let mesesConDatos = 0;
-  meses.forEach(function (ym) {
-    const c = consumos_(D, ym);
+  const histIng = [], histFijo = {};
+  for (let k = 1; k <= N; k++) {
+    const ym = sumarMeses(mes, -k);
     const ing = sumar_(D.movs.filter(function (m) { return m.tipo === 'Ingreso' && m.fecha.slice(0, 7) === ym; }), function (m) { return m.cop; });
-    if (c.length || ing) mesesConDatos++;
     if (ing) histIng.push(ing);
-    c.forEach(function (x) {
-      if (x.tipo === 'Gasto') histCat[x.cat] = (histCat[x.cat] || 0) + x.cop;
+    consumos_(D, ym).forEach(function (x) {
       if (x.tipo === 'Fijo') { histFijo[x.ref] = histFijo[x.ref] || {}; histFijo[x.ref][ym] = (histFijo[x.ref][ym] || 0) + x.cop; }
     });
-  });
-
+  }
   const esperado = sumar_(D.ingresos.filter(function (i) { return i.activo; }), function (i) { return i.monto * Math.max(1, i.dias.length); });
   const ingresoBase = esperado || (histIng.length ? sumar_(histIng) / histIng.length : 0);
-
   const estFijo = {};
   D.fijos.filter(function (f) { return f.activo; }).forEach(function (f) {
     const h = histFijo[f.nombre];
     if (f.variable && h) { const v = Object.keys(h).map(function (k) { return h[k]; }); estFijo[f.nombre] = Math.round(sumar_(v) / v.length); }
     else estFijo[f.nombre] = f.monto;
   });
-  const fijosEst = sumar_(Object.keys(estFijo).map(function (k) { return estFijo[k]; }));
-  const cuotasMes = sumar_(consumos_(D, mes).filter(function (x) { return x.tipo === 'Cuota'; }), function (x) { return x.cop; });
-  const metasPlan = sumar_(D.metas.filter(function (m) { return m.activa && m.tipo !== 'Tarjetas'; }), function (m) { return m.aporte; });
-  const bolsa = ingresoBase - fijosEst - cuotasMes - metasPlan;
-
-  const activas = D.cats.filter(function (c) { return c.activa; });
-  const manualTotal = sumar_(activas.filter(function (c) { return c.manual !== null; }), function (c) { return c.manual; });
-  const resto = Math.max(0, bolsa - manualTotal);
-  // Cada categoría recibe su promedio histórico (redondeado a miles de 10).
-  // Si no alcanza, se reparte en proporción; si sobra, el sobrante se sugiere para metas.
-  const meses_ = Math.max(1, mesesConDatos);
-  const autos = activas.filter(function (c) { return c.manual === null && (histCat[c.nombre] || 0) > 0; });
-  const prom = {};
-  autos.forEach(function (c) { prom[c.nombre] = Math.ceil(histCat[c.nombre] / meses_ / 10000) * 10000; });
-  const necesidad = sumar_(autos, function (c) { return prom[c.nombre]; });
-  const factor = necesidad > resto ? resto / necesidad : 1;
-  const porCat = {};
-  activas.forEach(function (c) {
-    if (c.manual !== null) porCat[c.nombre] = c.manual;
-    else if (prom[c.nombre]) porCat[c.nombre] = Math.round(prom[c.nombre] * factor);
-    else porCat[c.nombre] = null;
-  });
-  const sobrante = Math.max(0, Math.round(resto - necesidad * factor));
-  return { ingresoBase: Math.round(ingresoBase), ingresoEsperado: esperado, fijosEst: Math.round(fijosEst), estFijo: estFijo, cuotasMes: cuotasMes,
-    metasPlan: metasPlan, bolsa: Math.round(bolsa), sobrante: sobrante, porCat: porCat, mesesConDatos: mesesConDatos,
-    promedioCat: Object.keys(histCat).reduce(function (o, k) { o[k] = Math.round(histCat[k] / Math.max(1, mesesConDatos)); return o; }, {}) };
+  const fijos = sumar_(Object.keys(estFijo).map(function (k) { return estFijo[k]; }));
+  const cuotas = sumar_(consumos_(D, mes).filter(function (x) { return x.tipo === 'Cuota'; }), function (x) { return x.cop; });
+  const metas = sumar_(D.metas.filter(function (m) { return m.activa && m.tipo !== 'Tarjetas'; }), function (m) { return m.aporte; });
+  return { ingresoBase: Math.round(ingresoBase), fijos: Math.round(fijos), cuotas: cuotas, metas: metas, bolsa: Math.round(ingresoBase - fijos - cuotas - metas) };
 }
 
 function calcResumen(D, mes, hoy) {
@@ -552,119 +776,83 @@ function calcResumen(D, mes, hoy) {
   const gastoFijos = sumar_(cons.filter(function (x) { return x.tipo === 'Fijo'; }), function (x) { return x.cop; });
   const gastoCuotas = sumar_(cons.filter(function (x) { return x.tipo === 'Cuota'; }), function (x) { return x.cop; });
   const gastos = gastoVar + gastoFijos + gastoCuotas;
+  const gastosPrev = sumar_(consumos_(D, sumarMeses(mes, -1)), function (x) { return x.cop; });
 
-  const P = presupuesto_(D, mes);
-  const fijos = estadoFijos_(D, mes, hoy);
-
-  // Proyección de cierre
-  const y = Number(mes.slice(0, 4)), mm = Number(mes.slice(5, 7)), dim = diasMes(y, mm);
-  let proyeccion;
-  if (mes < hoy.slice(0, 7)) proyeccion = ingresos - gastos - metasReal;
-  else {
-    const dia = mes === hoy.slice(0, 7) ? Number(hoy.slice(8, 10)) : 0;
-    const varProy = dia > 0 ? gastoVar / dia * dim : 0;
-    const fijosPend = sumar_(fijos.filter(function (f) { return !f.pagado; }), function (f) {
-      return P.estFijo[f.nombre] || 0;
-    });
-    proyeccion = Math.max(ingresos, P.ingresoBase) - (varProy + gastoFijos + fijosPend + gastoCuotas) - Math.max(metasReal, P.metasPlan);
-  }
-
-  // Comparación con el mes anterior
-  const prev = sumarMeses(mes, -1);
-  const gastosPrev = sumar_(consumos_(D, prev), function (x) { return x.cop; });
-
-  // Presupuesto por categoría (solo gasto variable)
+  // Presupuesto: el que el usuario guardó para el mes (o el último anterior, copiado). Sin cálculo automático.
+  const P = presupuestoMes_(D, mes);
+  const tope = {};
+  P.items.forEach(function (x) { tope[x.cat] = x.monto; });
   const gastadoCat = {};
   cons.forEach(function (x) { if (x.tipo === 'Gasto') gastadoCat[x.cat] = (gastadoCat[x.cat] || 0) + x.cop; });
   const presupuesto = D.cats.filter(function (c) { return c.activa; }).map(function (c) {
-    const tope = P.porCat[c.nombre];
-    const g = gastadoCat[c.nombre] || 0;
-    return { cat: c.nombre, color: c.color, gastado: g, tope: tope, pct: tope ? Math.round(g / tope * 100) : null };
+    const t = tope[c.nombre] || 0, g = gastadoCat[c.nombre] || 0;
+    return { cat: c.nombre, color: c.color, gastado: g, tope: t || null, pct: t ? Math.round(g / t * 100) : null };
   }).filter(function (p) { return p.gastado > 0 || p.tope; })
-    .sort(function (a, b) { return (b.pct || -1) - (a.pct || -1) || b.gastado - a.gastado; });
+    .sort(function (a, b) { return (b.pct === null ? -1 : b.pct) - (a.pct === null ? -1 : a.pct) || b.gastado - a.gastado; });
 
-  // Por medio de pago
   const porMedio = {};
-  cons.forEach(function (x) { porMedio[x.medio || 'Sin medio'] = (porMedio[x.medio || 'Sin medio'] || 0) + x.cop; });
-  const medios = Object.keys(porMedio).map(function (k) {
-    return { medio: k, cop: porMedio[k], pct: gastos ? Math.round(porMedio[k] / gastos * 100) : 0 };
-  }).sort(function (a, b) { return b.cop - a.cop; });
+  cons.forEach(function (x) { const k = x.medio || '—'; porMedio[k] = (porMedio[k] || 0) + x.cop; });
+  const medios = Object.keys(porMedio).map(function (k) { return { medio: k, cop: porMedio[k], pct: gastos ? Math.round(porMedio[k] / gastos * 100) : 0 }; })
+    .sort(function (a, b) { return b.cop - a.cop; });
 
-  // Metas
   const tarjetas = tarjetas_(D, hoy);
   const metas = D.metas.filter(function (m) { return m.activa; }).map(function (m) {
     const aportesMes = sumar_(D.movs.filter(function (x) { return x.tipo === 'Meta' && x.ref === m.nombre && enMes(x); }), function (x) { return x.cop; });
     if (m.tipo === 'Tarjetas') {
-      const tot = sumar_(tarjetas, function (t) { return t.cuotasTotales; });
-      const pend = sumar_(tarjetas, function (t) { return t.cuotasPendientes; });
-      return { nombre: m.nombre, tipo: m.tipo, pct: tot ? Math.round((tot - pend) / tot * 100) : 100,
-        detalle: pend + ' cuotas pendientes · deuda $' + fmt_(sumar_(tarjetas, function (t) { return t.porPagarTotal; })), aportesMes: 0 };
+      const tot = sumar_(tarjetas, function (t) { return t.cuotasTotales; }), pend = sumar_(tarjetas, function (t) { return t.cuotasPendientes; });
+      return { nombre: m.nombre, tipo: m.tipo, pct: tot ? Math.round((tot - pend) / tot * 100) : 100, cuotasPendientes: pend,
+        deuda: sumar_(tarjetas, function (t) { return t.porPagarTotal; }), aportesMes: 0 };
     }
-    if (m.tipo === 'Crédito') {
-      const pct = m.inicial ? Math.round((m.inicial - m.saldo) / m.inicial * 100) : 0;
-      return { nombre: m.nombre, tipo: m.tipo, pct: pct, saldo: m.saldo, aportesMes: aportesMes,
-        detalle: 'Saldo $' + fmt_(m.saldo) + ' · abonos del mes $' + fmt_(aportesMes) };
-    }
-    const pctA = m.inicial ? Math.round(m.saldo / m.inicial * 100) : 0;
-    return { nombre: m.nombre, tipo: m.tipo, pct: pctA, saldo: m.saldo, aportesMes: aportesMes,
-      detalle: '$' + fmt_(m.saldo) + ' de $' + fmt_(m.inicial) };
+    if (m.tipo === 'Crédito') return { nombre: m.nombre, tipo: m.tipo, pct: m.inicial ? Math.round((m.inicial - m.saldo) / m.inicial * 100) : 0, saldo: m.saldo, inicial: m.inicial, aportesMes: aportesMes };
+    return { nombre: m.nombre, tipo: m.tipo, pct: m.inicial ? Math.round(m.saldo / m.inicial * 100) : 0, saldo: m.saldo, inicial: m.inicial, aportesMes: aportesMes };
   });
 
-  const movimientos = D.movs.filter(enMes).sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; }).slice(0, 60)
-    .map(function (m) { return { id: m.id, fecha: m.fecha, tipo: m.tipo, cop: m.cop, monto: m.monto, moneda: m.moneda, cat: m.cat, medio: m.medio, desc: m.desc, ref: m.ref, cuotas: m.cuotas }; });
+  const movimientos = D.movs.filter(enMes).sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; }).slice(0, 80)
+    .map(function (m) { return { id: m.id, fecha: m.fecha, tipo: m.tipo, cop: m.cop, cat: m.cat, medio: m.medio, desc: m.desc, ref: m.ref, cuotas: m.cuotas }; });
 
   return {
-    mes: mes, hoy: hoy,
-    ingresos: ingresos, gastos: gastos, gastoVar: gastoVar, gastoFijos: gastoFijos, gastoCuotas: gastoCuotas, metas: metasReal,
-    disponible: ingresos - gastos - metasReal, proyeccion: Math.round(proyeccion),
+    mes: mes, hoy: hoy, ingresos: ingresos, gastos: gastos, gastoVar: gastoVar, gastoFijos: gastoFijos, gastoCuotas: gastoCuotas,
+    metas: metasReal, disponible: ingresos - gastos - metasReal,
     gastosPrev: gastosPrev, variacion: gastosPrev ? Math.round((gastos - gastosPrev) / gastosPrev * 100) : null,
-    plan: { ingresoBase: P.ingresoBase, fijos: P.fijosEst, cuotas: P.cuotasMes, metas: P.metasPlan, bolsa: P.bolsa, sobrante: P.sobrante, mesesConDatos: P.mesesConDatos },
-    presupuesto: presupuesto, fijos: fijos, tarjetas: tarjetas, metasLista: metas, medios: medios, movimientos: movimientos
+    plan: plan_(D, mes), presupuesto: presupuesto, presupuestoCopiado: P.copiado,
+    fijos: estadoFijos_(D, mes, hoy), tarjetas: tarjetas, metasLista: metas, medios: medios, movimientos: movimientos
   };
 }
 
-function fmt_(n) { return String(Math.round(n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
-
-function bootstrap_(D, hoy, ss) {
-  // Atajos: combinaciones categoría + medio más usadas en 90 días
-  const desde = (function () { const d = new Date(Date.UTC(+hoy.slice(0, 4), +hoy.slice(5, 7) - 1, +hoy.slice(8, 10) - 90)); return d.toISOString().slice(0, 10); })();
+function bootstrap_(ss, yo, hoy) {
+  const D = cargar_(ss, yo.perfil);
+  const desde = new Date(Date.UTC(+hoy.slice(0, 4), +hoy.slice(5, 7) - 1, +hoy.slice(8, 10) - 90)).toISOString().slice(0, 10);
   const cuenta = {};
-  D.movs.forEach(function (m) {
-    if (m.tipo !== 'Gasto' || m.fecha < desde) return;
-    const k = m.cat + '|' + m.medio;
-    cuenta[k] = (cuenta[k] || 0) + 1;
-  });
+  D.movs.forEach(function (m) { if (m.tipo === 'Gasto' && m.fecha >= desde) { const k = m.cat + '|' + m.medio; cuenta[k] = (cuenta[k] || 0) + 1; } });
   const atajos = Object.keys(cuenta).sort(function (a, b) { return cuenta[b] - cuenta[a]; }).slice(0, 5)
     .map(function (k) { const p = k.split('|'); return { cat: p[0], medio: p[1] }; });
-  return {
-    hoy: hoy,
-    tasaUSD: D.cfg.tasaUSD,
-    categorias: D.cats.filter(function (c) { return c.activa; }).map(function (c) { return { nombre: c.nombre, subs: c.subs, color: c.color }; }),
-    medios: D.medios.filter(function (m) { return m.activo; }).map(function (m) { return { nombre: m.nombre, tipo: m.tipo }; }),
-    fijos: D.fijos.filter(function (f) { return f.activo; }).map(function (f) { return { nombre: f.nombre, variable: f.variable, monto: f.monto, cat: f.cat, medio: f.medio }; }),
-    metas: D.metas.filter(function (m) { return m.activa && m.tipo !== 'Tarjetas'; }).map(function (m) { return { nombre: m.nombre, tipo: m.tipo, aporte: m.aporte }; }),
-    ingresos: D.ingresos.filter(function (i) { return i.activo; }).map(function (i) { return i.nombre; }).concat(['Bono', 'Freelance', 'Otro']),
-    atajos: atajos,
-    hojaUrl: ss ? ss.getUrl() : ''
+  const r = {
+    perfil: yo.perfil, admin: yo.admin, visibles: yo.visibles, hoy: hoy, tasaUSD: D.cfg.tasaUSD,
+    categorias: D.cats, medios: D.medios, fijos: D.fijos,
+    ingresos: D.ingresos.map(function (i) { return { nombre: i.nombre, monto: i.monto, dias: i.dias.join(' y '), medio: i.medio, activo: i.activo }; }),
+    metas: D.metas, atajos: atajos,
+    listas: misListas_(ss, yo).map(function (l) { return { lista: l.lista, miembros: l.miembros }; })
   };
+  if (yo.admin) {
+    r.hojaUrl = ss.getUrl();
+    r.adminPerfiles = perfiles_(ss).map(function (p) { return { perfil: p.perfil, ve: p.ve, admin: p.admin }; });
+    r.adminListas = listas_(ss).map(function (l) { return { lista: l.lista, miembros: l.miembros }; });
+  }
+  return r;
 }
 
 /* =========================================================================
- * AVISOS EN GOOGLE CALENDAR (se ejecuta todos los días a las 6 a. m.)
+ * AVISOS EN GOOGLE CALENDAR (solo el perfil administrador)
  * ========================================================================= */
 
 function actualizarCalendario() {
   const ss = libro_();
-  const D = cargar_(ss);
+  const D = cargar_(ss, adminNombre_(ss));
   const hoy = hoyStr_();
-  const nombreCal = D.cfg.calendario;
-  const cal = CalendarApp.getCalendarsByName(nombreCal)[0] || CalendarApp.createCalendar(nombreCal, { color: CalendarApp.Color.BLUE });
-
+  const cal = CalendarApp.getCalendarsByName(D.cfg.calendario)[0] || CalendarApp.createCalendar(D.cfg.calendario, { color: CalendarApp.Color.BLUE });
   const ini = new Date(); ini.setHours(0, 0, 0, 0);
   const fin = new Date(ini.getTime() + 45 * 86400000);
-  cal.getEvents(ini, fin).forEach(function (ev) {
-    if (String(ev.getDescription()).indexOf(MARCA) >= 0) ev.deleteEvent();
-  });
+  cal.getEvents(ini, fin).forEach(function (ev) { if (String(ev.getDescription()).indexOf(MARCA) >= 0) ev.deleteEvent(); });
 
   const avisos = [];
   const mesHoy = hoy.slice(0, 7);
@@ -677,12 +865,10 @@ function actualizarCalendario() {
   tarjetas_(D, hoy).forEach(function (t) {
     t.extractos.forEach(function (e) {
       const dias = difDias(hoy, e.pago);
-      if (e.abierto && e.corte >= hoy) return; // el extracto aún no ha cortado
-      if (dias < 0 || dias > 40) return;
+      if (e.abierto || dias < 0 || dias > 40) return;
       avisos.push({ fecha: e.pago, titulo: 'Pagar ' + t.nombre + ' · $' + fmt_(e.pendiente) });
     });
   });
-
   avisos.forEach(function (a) {
     const p = a.fecha.split('-').map(Number);
     const inicio = new Date(p[0], p[1] - 1, p[2], D.cfg.horaAviso, 0, 0);

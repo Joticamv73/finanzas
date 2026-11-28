@@ -17,7 +17,7 @@ El sistema tiene dos partes:
    - Ejecutar como: **Yo**
    - Quién tiene acceso: **Cualquier persona**
    - Pulsa **Implementar** y copia la URL que termina en **`/exec`**.
-6. El **token** está en la pestaña **Config**, celda **B2**.
+6. Los **PIN** de cada perfil (J, Oscar, Ceci, Mi) están en la pestaña **Perfiles**. Cada persona entra a la app con el suyo y el celular lo recuerda.
 
 > Si algún día cambias el código: **Implementar → Gestionar implementaciones → ✏️ → Versión: Nueva versión → Implementar**. Así la URL sigue siendo la misma.
 
@@ -45,7 +45,7 @@ El repositorio solo tiene la pantalla de la app. Tus datos quedan en tu hoja y e
 1. Abre la URL de GitHub Pages.
    - **Android (Chrome):** menú ⋮ → **Agregar a la pantalla principal**.
    - **iPhone (Safari):** botón compartir → **Agregar a inicio**.
-2. Abre la app desde el ícono, pega la URL `/exec` y el token, y pulsa **Conectar**.
+2. Abre la app desde el ícono y escribe tu **PIN**.
 3. Para los avisos: en la app de **Google Calendar**, deja visible y con notificaciones el calendario **Finanzas**. Los avisos llegan los días que configures en Config (3 por defecto), a la hora definida en `HORA_AVISO`, y otra vez el día del pago.
 
 ## Cómo funciona
@@ -56,3 +56,12 @@ El repositorio solo tiene la pantalla de la app. Tus datos quedan en tu hoja y e
 - **Presupuesto:** ingreso esperado − fijos − cuotas del mes − aportes a metas = lo que queda para gasto variable. Cada categoría recibe su promedio de los últimos 3 meses. Lo que sobra se muestra como sugerencia para abonar al apartamento.
 - **Sin conexión:** lo que registres queda en cola en el celular y se envía solo cuando vuelve la señal.
 - **Dólares:** se convierten con la tasa de Google Finance del día del registro.
+
+## Versión 2: perfiles, presupuesto y compras
+
+- **Perfiles:** J, Oscar, Ceci y Mi tienen sus propios gastos, ingresos, cuentas, tarjetas, fijos, metas, categorías y presupuesto. Todo se configura desde la app, en **Ajustes** (el engranaje).
+- **Permisos:** J decide quién ve a quién en Ajustes → *Perfiles y permisos*. Los demás perfiles solo ven, no editan, y no se enteran de los perfiles que no tienen habilitados.
+- **Presupuesto:** en *Mes*, toca **Presupuesto** para ponerle un monto a cada categoría. Cada mes nuevo arranca con una copia del anterior.
+- **Compras:** son listas compartidas y J define quién está en cada una. Al comprar puedes poner el precio producto por producto o el valor total, y se crea un gasto de *Mercado* en el perfil de quien compró.
+- **Inglés:** usa el botón ES/EN, arriba o en Ajustes.
+- **Avisos en Calendar:** solo para J.
