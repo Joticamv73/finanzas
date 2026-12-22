@@ -65,3 +65,10 @@ El repositorio solo tiene la pantalla de la app. Tus datos quedan en tu hoja y e
 - **Compras:** son listas compartidas y J define quién está en cada una. Al comprar puedes poner el precio producto por producto o el valor total, y se crea un gasto de *Mercado* en el perfil de quien compró.
 - **Inglés:** usa el botón ES/EN, arriba o en Ajustes.
 - **Avisos en Calendar:** solo para J.
+
+## Versión 3
+
+- **Monedas:** cada perfil elige en Ajustes las dos monedas que aparecen en Registrar (COP, USD, THB o EUR). Todo se convierte a pesos con la tasa del día de Google Finance.
+- **Avisos del carrito:** en Ajustes → *Avisos del carrito*, activa el interruptor, instala la app gratuita **ntfy** y suscríbete al tema que aparece. Te llega una notificación cuando alguien de tus listas agrega algo.
+- **Gasto diario:** en *Mes* hay una gráfica de barras y una lista con lo que se gastó cada día.
+- La pestaña *Metas* está oculta por ahora.

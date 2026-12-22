@@ -10,6 +10,8 @@
 
 const MARCA = '[finanzas-app]';
 const ADMIN_POR_DEFECTO = 'J';
+const APP_URL = 'https://joticamv73.github.io/finanzas/';
+const MONEDAS = ['COP', 'USD', 'THB', 'EUR'];
 
 const HOJAS = {
   Movimientos: ['ID', 'Fecha', 'Tipo', 'Monto', 'Moneda', 'Tasa USD', 'Monto COP', 'Categoría', 'Subcategoría', 'Medio', 'Cuotas', 'Descripción', 'Etiquetas', 'Referencia', 'Creado', 'Perfil'],
@@ -20,7 +22,7 @@ const HOJAS = {
   Cuotas: ['ID', 'Fecha compra', 'Descripción', 'Tarjeta', 'Valor total (COP)', 'Número de cuotas', 'Valor cuota', 'Mes 1ª cuota (AAAA-MM)', 'Categoría', 'Movimiento', 'Perfil'],
   Metas: ['Nombre', 'Tipo (Crédito / Ahorro / Tarjetas)', 'Valor inicial u objetivo (COP)', 'Saldo actual (COP)', 'Aporte mensual (COP)', 'Fecha objetivo', 'Activa', 'Perfil'],
   Presupuestos: ['Perfil', 'Mes (AAAA-MM)', 'Categoría', 'Monto (COP)'],
-  Perfiles: ['Perfil', 'PIN', 'Puede ver (separados por coma)', 'Admin (SI/NO)'],
+  Perfiles: ['Perfil', 'PIN', 'Puede ver (separados por coma)', 'Admin (SI/NO)', 'Monedas en Registrar', 'Notificar carrito (SI/NO)', 'Tema ntfy', 'Idioma'],
   Listas: ['Lista', 'Miembros (separados por coma)', 'Productos frecuentes (separados por coma)'],
   Carrito: ['ID', 'Lista', 'Producto', 'Cantidad', 'Agregó', 'Fecha', 'Estado', 'Compró', 'Fecha compra', 'Precio', 'Movimiento'],
   Config: ['Clave', 'Valor', 'Descripción']
@@ -30,6 +32,7 @@ const PALETA = ['#355C7D', '#F67280', '#6C5B7B', '#C06C84', '#F8B195'];
 const CATEGORIAS_BASE = ['Vivienda', 'Servicios', 'Mercado', 'Restaurantes y domicilios', 'Transporte', 'Salud', 'Educación',
   'Entretenimiento', 'Ropa', 'Suscripciones', 'Mascotas', 'Regalos', 'Deudas', 'Otros'];
 const PRODUCTOS_BASE = 'Agua saborizada, Leche, Huevos, Tomates, Pan, Arroz';
+const PRODUCTOS_EN = { 'Agua saborizada': 'Flavored water', 'Leche': 'Milk', 'Huevos': 'Eggs', 'Tomates': 'Tomatoes', 'Pan': 'Bread', 'Arroz': 'Rice' };
 
 /* =========================================================================
  * INSTALACIÓN Y MIGRACIÓN (se puede ejecutar varias veces)
@@ -97,6 +100,8 @@ function instalar() {
   const claves = filas_(ss, 'Config').map(function (r) { return String(r[0]).trim(); });
   const faltan = [
     ['TASA_USD', '', 'Pesos por dólar (se actualiza solo con Google Finance).'],
+    ['TASA_THB', '', 'Pesos por baht (se actualiza solo con Google Finance).'],
+    ['TASA_EUR', '', 'Pesos por euro (se actualiza solo con Google Finance).'],
     ['DIAS_AVISO', 3, 'Días de anticipación de los avisos de pago (solo J).'],
     ['HORA_AVISO', 9, 'Hora (0-23) de los avisos en Google Calendar.'],
     ['CALENDARIO', 'Finanzas', 'Nombre del calendario donde se crean los avisos.'],
@@ -104,7 +109,7 @@ function instalar() {
   ].filter(function (f) { return claves.indexOf(f[0]) < 0; });
   faltan.forEach(function (f) {
     cfg.appendRow(f);
-    if (f[0] === 'TASA_USD') cfg.getRange(cfg.getLastRow(), 2).setFormula('=GOOGLEFINANCE("CURRENCY:USDCOP")');
+    if (f[0].indexOf('TASA_') === 0) cfg.getRange(cfg.getLastRow(), 2).setFormula('=GOOGLEFINANCE("CURRENCY:' + f[0].slice(5) + 'COP")');
   });
 
   ScriptApp.getProjectTriggers().forEach(function (t) {
@@ -175,7 +180,9 @@ function hoyStr_() { return Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd'
 
 function perfiles_(ss) {
   return filas_(ss, 'Perfiles').map(function (r) {
-    return { perfil: String(r[0]).trim(), pin: String(r[1]).trim(), ve: lista_(r[2]), admin: esSi_(r[3]) };
+    const mon = lista_(r[4]).map(function (m) { return m.toUpperCase(); }).filter(function (m) { return MONEDAS.indexOf(m) >= 0; });
+    return { perfil: String(r[0]).trim(), pin: String(r[1]).trim(), ve: lista_(r[2]), admin: esSi_(r[3]),
+      monedas: mon.length === 2 ? mon : ['COP', 'USD'], notificar: esSi_(r[5]), tema: String(r[6] || '').trim(), idioma: String(r[7] || 'es').trim() === 'en' ? 'en' : 'es' };
   });
 }
 function adminNombre_(ss) {
@@ -236,6 +243,7 @@ function accion_(ss, yo, action, data) {
     case 'compras_productos': return comprasProductos_(ss, yo, data);
     case 'compras_comprar': return comprasComprar_(ss, yo, data, hoy);
     case 'admin_set': return adminSet_(ss, yo, data);
+    case 'perfil_set': return perfilSet_(ss, yo, data);
     default: throw new Error('Acción desconocida');
   }
 }
@@ -298,7 +306,8 @@ function cargar_(ss, perfil) {
   return {
     perfil: perfil,
     cfg: {
-      tasaUSD: num_(cfg.TASA_USD) || 4000, diasAviso: num_(cfg.DIAS_AVISO) || 3, horaAviso: num_(cfg.HORA_AVISO) || 9,
+      tasaUSD: num_(cfg.TASA_USD) || 4000,
+      tasas: { COP: 1, USD: num_(cfg.TASA_USD) || 4000, THB: num_(cfg.TASA_THB) || 120, EUR: num_(cfg.TASA_EUR) || 4500 }, diasAviso: num_(cfg.DIAS_AVISO) || 3, horaAviso: num_(cfg.HORA_AVISO) || 9,
       calendario: String(cfg.CALENDARIO || 'Finanzas'), mesesHistoria: num_(cfg.MESES_HISTORIA) || 3
     },
     movs: de('Movimientos').map(function (r) {
@@ -358,7 +367,7 @@ function sincronizar_(ss, yo, movs, hoy) {
       aceptados.push(m.id);
       if (existentes[m.id]) return;
       existentes[m.id] = true;
-      const r = filaMovimiento_(m, yo.perfil, D.cfg.tasaUSD, hoy);
+      const r = filaMovimiento_(m, yo.perfil, D.cfg.tasas, hoy);
       filas.push(r);
       const medio = medios[m.medio];
       const cuotas = r[10];
@@ -380,11 +389,11 @@ function sincronizar_(ss, yo, movs, hoy) {
   });
 }
 
-function filaMovimiento_(m, perfil, tasaDef, hoy) {
-  const moneda = m.moneda === 'USD' ? 'USD' : 'COP';
-  const tasa = moneda === 'USD' ? (num_(m.tasa) || tasaDef) : '';
+function filaMovimiento_(m, perfil, tasas, hoy) {
+  const moneda = MONEDAS.indexOf(m.moneda) >= 0 ? m.moneda : 'COP';
+  const tasa = moneda !== 'COP' ? (num_(m.tasa) || tasas[moneda]) : '';
   const monto = num_(m.monto);
-  const cop = Math.round(moneda === 'USD' ? monto * tasa : monto);
+  const cop = Math.round(moneda !== 'COP' ? monto * tasa : monto);
   const cuotas = Math.max(1, Math.round(num_(m.cuotas) || 1));
   const fecha = /^\d{4}-\d{2}-\d{2}$/.test(String(m.fecha)) ? String(m.fecha) : hoy;
   const fp = fecha.split('-').map(Number);
@@ -560,7 +569,24 @@ function comprasAdd_(ss, yo, data) {
     }
     agregar_(ss, 'Carrito', [[Utilities.getUuid(), l.lista, producto, cant, yo.perfil, new Date(), 'Pendiente', '', '', '', '']]);
   });
+  notificarCarrito_(ss, yo, l, producto, cant);
   return comprasGet_(ss, yo);
+}
+
+/** Avisa por ntfy a los demás miembros de la lista que activaron las notificaciones. */
+function notificarCarrito_(ss, yo, lista, producto, cant) {
+  perfiles_(ss).forEach(function (p) {
+    if (p.perfil === yo.perfil || !p.notificar || !p.tema || lista.miembros.indexOf(p.perfil) < 0) return;
+    const en = p.idioma === 'en';
+    const cuerpo = {
+      topic: p.tema, tags: ['shopping_cart'], click: APP_URL,
+      title: (en ? 'Cart · ' : 'Carrito · ') + lista.lista,
+      message: yo.perfil + (en ? ' added ' : ' agregó ') + (en && PRODUCTOS_EN[producto] || producto) + (cant > 1 ? ' ×' + cant : '')
+    };
+    try {
+      UrlFetchApp.fetch('https://ntfy.sh/', { method: 'post', contentType: 'application/json', payload: JSON.stringify(cuerpo), muteHttpExceptions: true });
+    } catch (err) { /* el aviso no debe impedir agregar el producto */ }
+  });
 }
 
 function comprasQty_(ss, yo, data) {
@@ -613,9 +639,34 @@ function comprasComprar_(ss, yo, data, hoy) {
       const cat = tiene(data.cat) ? data.cat : (tiene('Mercado') ? 'Mercado' : (D.cats[0] ? D.cats[0].nombre : 'Mercado'));
       const mov = { id: movId, fecha: hoy, tipo: 'Gasto', monto: total, moneda: 'COP', cat: cat, medio: data.medio || '', cuotas: 1,
         desc: ('Compra ' + l.lista + ': ' + nombres.join(', ')).slice(0, 200) };
-      agregar_(ss, 'Movimientos', [filaMovimiento_(mov, yo.perfil, D.cfg.tasaUSD, hoy)]);
+      agregar_(ss, 'Movimientos', [filaMovimiento_(mov, yo.perfil, D.cfg.tasas, hoy)]);
     }
     return { total: total, productos: nombres.length };
+  });
+}
+
+/* ---------- Preferencias del propio perfil ---------- */
+function perfilSet_(ss, yo, data) {
+  return conBloqueo_(function () {
+    const sh = ss.getSheetByName('Perfiles');
+    const ancho = HOJAS.Perfiles.length;
+    const vals = sh.getRange(2, 1, sh.getLastRow() - 1, ancho).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      if (String(vals[i][0]).trim() !== yo.perfil) continue;
+      if (data.monedas) {
+        const m = data.monedas.map(String).filter(function (x, j, a) { return MONEDAS.indexOf(x) >= 0 && a.indexOf(x) === j; });
+        if (m.length !== 2) throw new Error('Elige exactamente dos monedas');
+        vals[i][4] = m.join(', ');
+      }
+      if (data.idioma) vals[i][7] = data.idioma === 'en' ? 'en' : 'es';
+      if (data.notificar !== undefined) {
+        vals[i][5] = data.notificar ? 'SI' : 'NO';
+        if (data.notificar && !String(vals[i][6] || '').trim()) vals[i][6] = 'fin-' + Utilities.getUuid().replace(/-/g, '').slice(0, 18);
+      }
+      sh.getRange(i + 2, 1, 1, ancho).setValues([vals[i]]);
+      return { monedas: lista_(vals[i][4]), notificar: esSi_(vals[i][5]), tema: String(vals[i][6] || '') };
+    }
+    throw new Error('Perfil no encontrado');
   });
 }
 
@@ -807,6 +858,17 @@ function calcResumen(D, mes, hoy) {
     return { nombre: m.nombre, tipo: m.tipo, pct: m.inicial ? Math.round(m.saldo / m.inicial * 100) : 0, saldo: m.saldo, inicial: m.inicial, aportesMes: aportesMes };
   });
 
+  // Gasto diario: lo que se pagó cada día (gastos y fijos por su valor completo, sin cuotas de compras anteriores)
+  const y = Number(mes.slice(0, 4)), mm = Number(mes.slice(5, 7));
+  const ultimo = mes < hoy.slice(0, 7) ? diasMes(y, mm) : mes === hoy.slice(0, 7) ? Number(hoy.slice(8, 10)) : 0;
+  const diario = [];
+  for (let d = 1; d <= ultimo; d++) diario.push({ fecha: mes + '-' + pad_(d), cop: 0, n: 0 });
+  D.movs.forEach(function (m) {
+    if ((m.tipo !== 'Gasto' && m.tipo !== 'Fijo') || !enMes(m)) return;
+    const x = diario[Number(m.fecha.slice(8, 10)) - 1];
+    if (x) { x.cop += m.cop; x.n++; }
+  });
+
   const movimientos = D.movs.filter(enMes).sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; }).slice(0, 80)
     .map(function (m) { return { id: m.id, fecha: m.fecha, tipo: m.tipo, cop: m.cop, cat: m.cat, medio: m.medio, desc: m.desc, ref: m.ref, cuotas: m.cuotas }; });
 
@@ -814,7 +876,7 @@ function calcResumen(D, mes, hoy) {
     mes: mes, hoy: hoy, ingresos: ingresos, gastos: gastos, gastoVar: gastoVar, gastoFijos: gastoFijos, gastoCuotas: gastoCuotas,
     metas: metasReal, disponible: ingresos - gastos - metasReal,
     gastosPrev: gastosPrev, variacion: gastosPrev ? Math.round((gastos - gastosPrev) / gastosPrev * 100) : null,
-    plan: plan_(D, mes), presupuesto: presupuesto, presupuestoCopiado: P.copiado,
+    plan: plan_(D, mes), presupuesto: presupuesto, diario: diario, presupuestoCopiado: P.copiado,
     fijos: estadoFijos_(D, mes, hoy), tarjetas: tarjetas, metasLista: metas, medios: medios, movimientos: movimientos
   };
 }
@@ -827,7 +889,8 @@ function bootstrap_(ss, yo, hoy) {
   const atajos = Object.keys(cuenta).sort(function (a, b) { return cuenta[b] - cuenta[a]; }).slice(0, 5)
     .map(function (k) { const p = k.split('|'); return { cat: p[0], medio: p[1] }; });
   const r = {
-    perfil: yo.perfil, admin: yo.admin, visibles: yo.visibles, hoy: hoy, tasaUSD: D.cfg.tasaUSD,
+    perfil: yo.perfil, admin: yo.admin, visibles: yo.visibles, hoy: hoy, tasaUSD: D.cfg.tasaUSD, tasas: D.cfg.tasas,
+    monedas: yo.monedas, notificar: yo.notificar, tema: yo.tema, monedasDisponibles: MONEDAS,
     categorias: D.cats, medios: D.medios, fijos: D.fijos,
     ingresos: D.ingresos.map(function (i) { return { nombre: i.nombre, monto: i.monto, dias: i.dias.join(' y '), medio: i.medio, activo: i.activo }; }),
     metas: D.metas, atajos: atajos,

@@ -12,6 +12,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':
 const hoy = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const sumarMes = (ym, k) => { const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1 + k, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
+const SIMBOLO = { COP: '$', USD: 'US$', THB: '฿', EUR: '€' };
 const PALETA = ['#355C7D', '#F67280', '#6C5B7B', '#C06C84', '#F8B195'];
 const tinte = (c) => /^#[0-9a-f]{3,8}$/i.test(String(c).trim()) ? `background:color-mix(in srgb, ${String(c).trim()} 18%, #FFFFFF)` : '';
 
@@ -27,7 +28,7 @@ const S = {
   mes: hoy().slice(0, 7), ver: null,
   pin: '', sincronizando: false, f: null,
   listaSel: leer('listaSel', null), marcados: {},
-  edit: null, pres: null, comp: null, admin: null
+  edit: null, pres: null, comp: null, admin: null, diaSel: null, monedasSel: []
 };
 
 /* ---------- idioma ---------- */
@@ -51,10 +52,12 @@ const cuando = (iso) => {
 };
 
 const activos = (k) => ((S.boot && S.boot[k]) || []).filter((x) => x.activo !== false && x.activa !== false);
+const misMonedas = () => (S.boot && S.boot.monedas && S.boot.monedas.length === 2 ? S.boot.monedas : ['COP', 'USD']);
+const tasaDe = (m) => (m === 'COP' ? 1 : ((S.boot && S.boot.tasas && S.boot.tasas[m]) || (m === 'USD' && S.boot && S.boot.tasaUSD) || 0));
 function nuevoForm(tipo) {
   const medios = activos('medios');
   const base = medios.find((m) => m.nombre === 'Bold') || medios.find((m) => m.tipo !== 'Crédito') || medios[0];
-  return { tipo: tipo || 'Gasto', monto: '', moneda: 'COP', cat: null, medio: base ? base.nombre : null, cuotas: 1, desc: '', fecha: hoy(), ref: null };
+  return { tipo: tipo || 'Gasto', monto: '', moneda: misMonedas()[0], cat: null, medio: base ? base.nombre : null, cuotas: 1, desc: '', fecha: hoy(), ref: null };
 }
 S.f = nuevoForm();
 
@@ -195,9 +198,11 @@ const atajosValidos = () => ((S.boot && S.boot.atajos) || []).filter((a) => acti
 function vistaRegistrar() {
   const f = S.f, b = S.boot || {};
   const sep = S.lang === 'en' ? '.' : ',';
-  const montoTxt = !f.monto ? (f.moneda === 'USD' ? 'US$0' : '$0')
-    : f.moneda === 'USD' ? 'US$' + (f.monto.includes('.') ? Number(f.monto.split('.')[0]).toLocaleString(loc()) + sep + f.monto.split('.')[1] : Number(f.monto).toLocaleString(loc())) : '$' + fmt(f.monto);
-  const conv = f.moneda === 'USD' && f.monto ? `<span class="conv">≈ ${money(Number(f.monto) * (b.tasaUSD || 0))} COP</span>` : '';
+  if (!misMonedas().includes(f.moneda)) f.moneda = misMonedas()[0];
+  const sim = SIMBOLO[f.moneda] || '$';
+  const montoTxt = !f.monto ? sim + '0'
+    : f.moneda !== 'COP' ? sim + (f.monto.includes('.') ? Number(f.monto.split('.')[0]).toLocaleString(loc()) + sep + f.monto.split('.')[1] : Number(f.monto).toLocaleString(loc())) : '$' + fmt(f.monto);
+  const conv = f.moneda !== 'COP' && f.monto ? `<span class="conv">≈ ${money(Number(f.monto) * tasaDe(f.moneda))} COP</span>` : '';
   let selector = '';
   if (f.tipo === 'Gasto') {
     const atajos = atajosValidos();
@@ -220,18 +225,18 @@ function vistaRegistrar() {
   const etqMedio = f.tipo === 'Ingreso' ? t('llegoA') : f.tipo === 'Meta' ? t('saleDe') : t('pagadoCon');
   const btn = { Gasto: 'guardarGasto', Ingreso: 'guardarIngreso', Fijo: 'guardarFijo', Meta: 'guardarMeta' }[f.tipo];
   return `<div class="cab">${barraSuperior()}
-    <div class="seg">${['Gasto', 'Ingreso', 'Fijo', 'Meta'].map((v) => `<button class="${f.tipo === v ? 'on' : ''}" data-act="tipo" data-v="${v}">${t(v)}</button>`).join('')}</div>
+    <div class="seg">${['Gasto', 'Ingreso', 'Fijo'].map((v) => `<button class="${f.tipo === v ? 'on' : ''}" data-act="tipo" data-v="${v}">${t(v)}</button>`).join('')}</div>
     <div class="monto"><output aria-live="polite">${montoTxt}</output>
-      <div class="moneda"><button class="${f.moneda === 'COP' ? 'on' : ''}" data-act="moneda" data-v="COP">COP</button><button class="${f.moneda === 'USD' ? 'on' : ''}" data-act="moneda" data-v="USD">USD</button></div>${conv}</div>
+      <div class="moneda">${misMonedas().map((m) => `<button class="${f.moneda === m ? 'on' : ''}" data-act="moneda" data-v="${m}">${m}</button>`).join('')}</div>${conv}</div>
   </div>
   <div class="cuerpo">
     ${selector}
     <p class="etq">${etqMedio}</p>
     <div class="chips">${medios.map((m) => `<button class="chip oscuro ${f.medio === m.nombre ? 'on' : ''}" data-act="medio" data-v="${esc(m.nombre)}">${esc(tn(m.nombre))}</button>`).join('')}</div>
-    ${credito ? `<div class="paso"><span class="etq">${t('cuotas')}</span><button data-act="cuotas" data-v="-1" aria-label="−">−</button><b>${f.cuotas}</b><button data-act="cuotas" data-v="1" aria-label="+">+</button>${f.cuotas > 1 && f.monto ? `<span class="vacio">${money(Number(f.monto) * (f.moneda === 'USD' ? (b.tasaUSD || 0) : 1) / f.cuotas)} ${t('porMes')}</span>` : ''}</div>` : ''}
+    ${credito ? `<div class="paso"><span class="etq">${t('cuotas')}</span><button data-act="cuotas" data-v="-1" aria-label="−">−</button><b>${f.cuotas}</b><button data-act="cuotas" data-v="1" aria-label="+">+</button>${f.cuotas > 1 && f.monto ? `<span class="vacio">${money(Number(f.monto) * tasaDe(f.moneda) / f.cuotas)} ${t('porMes')}</span>` : ''}</div>` : ''}
     <input class="texto" data-campo="desc" aria-label="${t('descripcion')}" placeholder="${t('descripcion')}" value="${esc(f.desc)}" maxlength="120">
     <label class="fila etq">${t('fecha')}<input class="campo-fecha" type="date" data-campo="fecha" value="${esc(f.fecha)}" max="${hoy()}"></label>
-    ${teclado('monto', f.moneda === 'USD')}
+    ${teclado('monto', f.moneda !== 'COP')}
     <button class="cta" data-act="guardar">${t(btn)}</button>
   </div>`;
 }
@@ -250,14 +255,13 @@ function guardarForm() {
   if (err) return toast(err);
   const fijo = f.tipo === 'Fijo' ? (activos('fijos').find((x) => x.nombre === f.ref) || {}) : {};
   const mov = {
-    id: uid(), fecha: f.fecha || hoy(), tipo: f.tipo, monto: Number(f.monto), moneda: f.moneda, tasa: f.moneda === 'USD' ? (S.boot.tasaUSD || 0) : '',
+    id: uid(), fecha: f.fecha || hoy(), tipo: f.tipo, monto: Number(f.monto), moneda: f.moneda, tasa: f.moneda !== 'COP' ? tasaDe(f.moneda) : '',
     cat: f.tipo === 'Fijo' ? (fijo.cat || '') : (f.tipo === 'Meta' ? 'Metas' : f.cat || ''), medio: f.medio,
     cuotas: (f.tipo === 'Gasto' || f.tipo === 'Fijo') && medioEsCredito(f.medio) ? f.cuotas : 1, desc: f.desc.trim(), ref: f.tipo === 'Fijo' || f.tipo === 'Meta' ? f.ref : ''
   };
   encolar(mov);
   toast(navigator.onLine ? t('guardado') : t('guardadoOffline'));
   const tipo = f.tipo; S.f = nuevoForm(tipo); render();
-  if (tipo === 'Ingreso') sugerirMetas(mov);
 }
 function sugerirMetas(ingreso) {
   const r = S.res[S.ses.perfil + '|' + hoy().slice(0, 7)];
@@ -275,7 +279,7 @@ function cabMes(r) {
     <div class="fila"><button class="flecha" data-act="mesNav" data-v="-1" aria-label="‹">‹</button><h1 class="titulo">${nombreMes(S.mes)}</h1><button class="flecha" data-act="mesNav" data-v="1" aria-label="›">›</button></div>
     ${r ? `<div><span class="sub">${t('disponible')}${soloLectura() ? ' · ' + t('soloLectura') : ''}</span><div class="grande">${money(r.disponible)}</div>
       ${r.variacion !== null ? `<span class="sub">${t('gastos')} ${r.variacion > 0 ? '+' : '−'}${Math.abs(r.variacion)}% ${t('vsMesAnterior')}</span>` : ''}</div>
-    <div class="kpis"><div><span>${t('ingresos')}</span><b>${corto(r.ingresos)}</b></div><div><span>${t('gastos')}</span><b>${corto(r.gastos)}</b></div><div><span>${t('aMetas')}</span><b>${corto(r.metas)}</b></div></div>` : `<span class="sub">${t('cargando')}</span>`}
+    <div class="kpis"><div><span>${t('ingresos')}</span><b>${corto(r.ingresos)}</b></div><div><span>${t('gastos')}</span><b>${corto(r.gastos)}</b></div><div><span>${t('promDiario')}</span><b>${corto(promedioDiario(r))}</b></div></div>` : `<span class="sub">${t('cargando')}</span>`}
   </div>`;
 }
 function vistaMes() {
@@ -290,6 +294,7 @@ function vistaMes() {
       <div class="fila"><h2>${t('presupuesto')}</h2>${ro ? '' : `<button class="enlace" data-act="presupuesto">${t('editar')}</button>`}</div>
       ${ro ? (barras || `<span class="vacio">${t('sinGastos')}</span>`) : `<button class="bloque-boton" data-act="presupuesto">${barras || `<span class="vacio">${t('sinPresupuesto')}</span>`}</button>`}
     </section>
+    ${seccionDiario(r)}
     <section class="bloque"><h2>${t('medioPago')}</h2>
       ${r.medios.length ? `<div class="apilada"><div class="col" aria-hidden="true">${r.medios.map((m, i) => `<div style="height:${Math.max(2, m.pct)}%;background:${coloresMedio[i % 6]}"></div>`).join('')}</div>
         <div class="ley">${r.medios.map((m) => `<span><b>${m.pct}%</b> ${esc(tn(m.medio))} · ${corto(m.cop)}</span>`).join('')}</div></div>` : `<span class="vacio">${t('sinDatos')}</span>`}
@@ -299,6 +304,34 @@ function vistaMes() {
         <span class="fila"><span class="v">${m.tipo === 'Ingreso' ? '+' : ''}${money(m.cop)}</span>${ro ? '' : `<button class="x" data-act="borrar" data-v="${esc(m.id)}" aria-label="${t('eliminar')}">×</button>`}</span></div>`).join('') || `<div><span class="vacio">${t('sinMovimientos')}</span></div>`}
     </section>
   </div>`;
+}
+
+/* ---------- Gasto diario ---------- */
+const promedioDiario = (r) => { const d = r.diario || []; return d.length ? d.reduce((s, x) => s + x.cop, 0) / d.length : 0; };
+function seccionDiario(r) {
+  const d = r.diario || [];
+  if (!d.length) return '';
+  const max = Math.max(1, ...d.map((x) => x.cop));
+  const total = d.reduce((s, x) => s + x.cop, 0);
+  const top = d.reduce((a, x) => (x.cop > a.cop ? x : a), d[0]);
+  const dim = new Date(Number(r.mes.slice(0, 4)), Number(r.mes.slice(5, 7)), 0).getDate();
+  const W = 350, H = 150, base = 128, alto = 110, paso = W / dim, ancho = Math.max(3, paso - 2);
+  const sel = d.find((x) => x.fecha === S.diaSel) || (top.cop ? top : null);
+  const barras = d.map((x, i) => {
+    const h = x.cop ? Math.max(3, x.cop / max * alto) : 0, xi = i * paso + 1, yi = base - h, rr = Math.min(4, ancho / 2, h);
+    const on = sel && x.fecha === sel.fecha;
+    const forma = h ? `<path d="M${xi},${base} V${yi + rr} Q${xi},${yi} ${xi + rr},${yi} H${xi + ancho - rr} Q${xi + ancho},${yi} ${xi + ancho},${yi + rr} V${base} Z" fill="${on ? '#F67280' : '#355C7D'}"></path>` : '';
+    return `<g class="dia-bar" data-act="dia" data-v="${x.fecha}"><rect x="${i * paso}" y="0" width="${paso}" height="${base}" fill="transparent"></rect>${forma}<title>${fechaCorta(x.fecha)} · ${money(x.cop)}</title></g>`;
+  }).join('');
+  const ticks = [1, 8, 15, 22, dim].map((n) => `<text x="${(n - 1) * paso + paso / 2}" y="${H - 4}" text-anchor="middle">${n}</text>`).join('');
+  const lista = d.filter((x) => x.cop).slice().reverse();
+  return `<section class="bloque">
+    <h2>${t('gastoDiario')}</h2>
+    <div class="dia-resumen"><span>${t('totalDias', { n: d.length })}<b>${money(total)}</b></span><span>${t('promDiario')}<b>${money(promedioDiario(r))}</b></span></div>
+    <div class="dia-sel" aria-live="polite">${sel ? `<b>${fechaCorta(sel.fecha)}</b> · ${money(sel.cop)}${sel.n ? ' · ' + t('nMovs', { n: sel.n }) : ''}` : t('sinGastos')}</div>
+    <svg class="dia-graf" viewBox="0 0 ${W} ${H}" role="img" aria-label="${t('gastoDiario')}"><line x1="0" x2="${W}" y1="${base}" y2="${base}" stroke="#D9DEE4"></line>${barras}${ticks}</svg>
+    <div class="sec lista dia-lista">${lista.map((x) => `<button class="${sel && x.fecha === sel.fecha ? 'on' : ''}" data-act="dia" data-v="${x.fecha}"><span class="t"><b>${fechaCorta(x.fecha)}</b><small>${t('nMovs', { n: x.n })}</small></span><span class="v">${money(x.cop)}</span></button>`).join('') || `<div><span class="vacio">${t('sinGastos')}</span></div>`}</div>
+  </section>`;
 }
 
 /* ---------- Editor de presupuesto ---------- */
@@ -474,8 +507,18 @@ function vistaAjustes() {
       ${fila('medios', activos('medios').map((m) => tn(m.nombre)).join(', '))}
       ${fila('fijos', activos('fijos').map((m) => tn(m.nombre)).join(', '))}
       ${fila('ingresos', activos('ingresos').map((m) => tn(m.nombre)).join(', '))}
-      ${fila('metas', activos('metas').map((m) => tn(m.nombre)).join(', '))}
     </section>
+    <section class="sec"><div class="cab-lista"><h2>${t('monedasReg')}</h2><small class="vacio">${t('monedasTexto')}</small></div>
+      <div class="cuerpo" style="padding-top:12px"><div class="chips envolver">${(b.monedasDisponibles || ['COP', 'USD', 'THB', 'EUR']).map((m) => `<button class="chip ${S.monedasSel.includes(m) ? 'on' : ''}" data-act="monedaCfg" data-v="${m}">${SIMBOLO[m]} ${m} · ${t('mon_' + m)}</button>`).join('')}</div></div></section>
+    <section class="sec"><div class="cab-lista fila"><span><h2>${t('notifCarrito')}</h2><small class="vacio">${t('notifTexto')}</small></span>
+      <button class="switch ${b.notificar ? 'on' : ''}" role="switch" aria-checked="${!!b.notificar}" aria-label="${t('notifCarrito')}" data-act="notif"><i></i></button></div>
+      ${b.notificar && b.tema ? `<div class="cuerpo" style="gap:10px;padding-top:12px">
+        <p class="vacio" style="margin:0">${t('notifPaso1')}</p>
+        <div class="dos"><a class="btn borde grande-btn" style="text-align:center;text-decoration:none" href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener">Android</a><a class="btn borde grande-btn" style="text-align:center;text-decoration:none" href="https://apps.apple.com/app/ntfy/id1625396347" target="_blank" rel="noopener">iPhone</a></div>
+        <p class="vacio" style="margin:0">${t('notifPaso2')}</p>
+        <div class="fila"><code class="tema">${esc(b.tema)}</code><button class="btn mini" data-act="copiarTema" data-v="${esc(b.tema)}">${t('copiar')}</button></div>
+        <a class="btn" style="text-align:center;text-decoration:none" href="https://ntfy.sh/${esc(b.tema)}" target="_blank" rel="noopener">${t('abrirNtfy')}</a>
+      </div>` : ''}</section>
     ${admin}
     <button class="mas" style="color:var(--alerta)" data-act="salir">${t('cerrarSesion')}</button>
   </div>`;
@@ -536,10 +579,10 @@ document.addEventListener('click', async (e) => {
   if (el.disabled) return;
   const act = el.dataset.act, v = el.dataset.v, f = S.f;
   switch (act) {
-    case 'lang': S.lang = v; guardar('lang', v); render(); break;
+    case 'lang': S.lang = v; guardar('lang', v); render(); if (S.ses && S.boot && S.boot.notificar) api('perfil_set', { idioma: v }).catch(() => {}); break;
     case 'login': hacerLogin(); break;
     case 'tab': S.tab = v; S.vista = null; if (v === 'compras') cargarCompras(); render(); window.scrollTo(0, 0); break;
-    case 'ajustes': S.vista = 'ajustes'; cargarAdmin(); render(); window.scrollTo(0, 0); cargarBoot().then(() => { cargarAdmin(); if (S.vista === 'ajustes') render(); }); break;
+    case 'ajustes': S.vista = 'ajustes'; S.monedasSel = misMonedas().slice(); cargarAdmin(); render(); window.scrollTo(0, 0); cargarBoot().then(() => { cargarAdmin(); if (S.vista === 'ajustes') render(); }); break;
     case 'volver': S.vista = null; render(); break;
     case 'volverAjustes': S.vista = 'ajustes'; render(); break;
     case 'ver': S.ver = v === S.ses.perfil ? null : v; render(); break;
@@ -554,14 +597,15 @@ document.addEventListener('click', async (e) => {
     case 'tecla': {
       const ctx = el.dataset.ctx;
       if (ctx === 'pin') { S.pin = teclear(S.pin, v, false, 8); render(); if (S.pin.length === 6) hacerLogin(); }
-      else if (ctx === 'monto') { f.monto = teclear(f.monto, v, f.moneda === 'USD'); render(); }
+      else if (ctx === 'monto') { f.monto = teclear(f.monto, v, f.moneda !== 'COP'); render(); }
       else if (ctx === 'precio') { const it = S.comp.items[S.comp.idx]; S.comp.precios[it.id] = teclear(String(S.comp.precios[it.id] || ''), v, false); render(); }
       else if (ctx === 'total') { S.comp.total = teclear(String(S.comp.total || ''), v, false); render(); }
       break;
     }
     case 'guardar': guardarForm(); break;
     case 'sync': sincronizar(false); break;
-    case 'mesNav': S.mes = sumarMes(S.mes, Number(v)); render(); break;
+    case 'mesNav': S.mes = sumarMes(S.mes, Number(v)); S.diaSel = null; render(); break;
+    case 'dia': S.diaSel = v; render(); break;
     case 'presupuesto': if (!soloLectura()) abrirPresupuesto(); break;
     case 'presGuardar':
       try { await api('presupuesto_set', { mes: S.mes, items: S.pres.items.map((x) => ({ cat: x.cat, monto: x.monto })) }); toast(t('presGuardado')); delete S.res[claveRes()]; S.vista = null; render(); }
@@ -667,6 +711,23 @@ document.addEventListener('click', async (e) => {
     case 'guardarEditor':
       try { await api('config_set', { tipo: S.edit.tipo, items: S.edit.items }); toast(t('cambiosGuardados')); await cargarBoot(); S.res = {}; guardar('res', {}); S.f = nuevoForm(S.f.tipo); S.vista = 'ajustes'; render(); }
       catch (err) { toast(errorTexto(err)); }
+      break;
+    case 'monedaCfg': {
+      let sel = S.monedasSel.includes(v) ? S.monedasSel.filter((m) => m !== v) : S.monedasSel.concat(v);
+      if (sel.length > 2) sel = sel.slice(-2);
+      S.monedasSel = sel; render();
+      if (sel.length === 2) {
+        try { const r = await api('perfil_set', { monedas: sel }); S.boot.monedas = r.monedas; guardar('boot', S.boot); S.f.moneda = r.monedas[0]; S.f.monto = ''; toast(t('cambiosGuardados')); }
+        catch (err) { toast(errorTexto(err)); }
+      }
+      break;
+    }
+    case 'notif':
+      try { const r = await api('perfil_set', { notificar: !S.boot.notificar, idioma: S.lang }); S.boot.notificar = r.notificar; S.boot.tema = r.tema; guardar('boot', S.boot); render(); }
+      catch (err) { toast(errorTexto(err)); }
+      break;
+    case 'copiarTema':
+      try { await navigator.clipboard.writeText(v); toast(t('copiado')); } catch (err) { toast(v, 5000); }
       break;
     case 'permiso': {
       const p = S.admin.perfiles.find((x) => x.perfil === el.dataset.p);

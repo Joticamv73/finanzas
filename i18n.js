@@ -2,6 +2,12 @@
 'use strict';
 const TXT = {
   es: {
+    gastoDiario: 'Gasto diario', promDiario: 'Promedio diario', totalDias: 'Total en {n} días', nMovs: '{n} mov.',
+    monedasReg: 'Monedas en Registrar', monedasTexto: 'Elige dos. La primera es la que sale por defecto. Todo se convierte a pesos.',
+    mon_COP: 'Peso colombiano', mon_USD: 'Dólar', mon_THB: 'Baht tailandés', mon_EUR: 'Euro',
+    notifCarrito: 'Avisos del carrito', notifTexto: 'Te llega una notificación cuando alguien de tus listas agrega algo.',
+    notifPaso1: '1. Instala la app gratuita ntfy en tu celular.', notifPaso2: '2. En ntfy, suscríbete a este tema (o toca el botón de abajo):',
+    copiar: 'Copiar', copiado: 'Copiado', abrirNtfy: 'Suscribirme en ntfy',
     hola: 'Hola', pinIntro: 'Ingresa tu PIN. Este celular lo recordará y no tendrás que escribirlo otra vez.', entrar: 'Entrar →',
     sinPin: '¿No tienes PIN? Pídeselo a J.', pinMal: 'PIN incorrecto', bloqueo: 'Demasiados intentos. Espera 15 minutos.', sesionVencida: 'Tu sesión cambió. Ingresa tu PIN otra vez.',
     registrar: 'Registrar', mes: 'Mes', pagos: 'Pagos', metas: 'Metas', compras: 'Compras',
@@ -50,6 +56,12 @@ const TXT = {
     agregarItem: '+ Agregar', quitar: 'Quitar', cambiosGuardados: 'Cambios guardados', errorGuardar: 'No se pudo guardar: {e}', sinPermiso: 'No tienes permiso para esto'
   },
   en: {
+    gastoDiario: 'Daily spending', promDiario: 'Daily average', totalDias: 'Total over {n} days', nMovs: '{n} txns',
+    monedasReg: 'Currencies in Add', monedasTexto: 'Pick two. The first one is the default. Everything is converted to pesos.',
+    mon_COP: 'Colombian peso', mon_USD: 'US dollar', mon_THB: 'Thai baht', mon_EUR: 'Euro',
+    notifCarrito: 'Cart alerts', notifTexto: 'Get a notification when someone on your lists adds something.',
+    notifPaso1: '1. Install the free ntfy app on your phone.', notifPaso2: '2. In ntfy, subscribe to this topic (or tap the button below):',
+    copiar: 'Copy', copiado: 'Copied', abrirNtfy: 'Subscribe in ntfy',
     hola: 'Hi', pinIntro: 'Enter your PIN. This phone will remember it so you won’t have to type it again.', entrar: 'Sign in →',
     sinPin: 'No PIN? Ask J for one.', pinMal: 'Wrong PIN', bloqueo: 'Too many attempts. Wait 15 minutes.', sesionVencida: 'Your session changed. Enter your PIN again.',
     registrar: 'Add', mes: 'Month', pagos: 'Bills', metas: 'Goals', compras: 'Shopping',
